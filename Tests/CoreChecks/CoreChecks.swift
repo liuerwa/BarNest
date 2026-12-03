@@ -23,6 +23,15 @@ struct CoreChecks {
         try check(ItemClassifier.isCandidate(layer: 25, frame: rect(100)), "real status window is included")
         try check(CGWindowID(exactly: -1) == nil, "unallocated status window IDs cannot overflow")
 
+        func hosted(_ title: String = "", _ ax: String = "", _ id: String = "") -> StatusItemLabel? {
+            StatusItemLabel.resolve(bundle: StatusItemLabel.host, appName: "控制中心", windowTitle: title, axTitle: ax, axID: id)
+        }
+        try check(hosted() == nil && hosted("Item-0") == nil, "redacted hosted windows do not impersonate Control Center")
+        try check(hosted("", "电池", "com.apple.menuextra.battery")?.movable == true, "AX identifies a movable battery with no window title")
+        try check(hosted("", "时钟", "com.apple.menuextra.clock")?.movable == false, "redacted clock remains protected")
+        try check(hosted("WiFi")?.name == "Wi-Fi", "screen metadata identifies a system icon even without AX")
+        try check(StatusItemLabel.resolve(bundle: "local.fixture", appName: "测试应用", windowTitle: "", axTitle: "", axID: "")?.name == "测试应用", "known source app survives redaction")
+
         let suiteName = "local.barnest.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }

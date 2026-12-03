@@ -50,7 +50,11 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         }
         try check(!model.name(of: fixture).isEmpty, "fixture identified")
         model.message = nil
-        await model.changeGroup(fixture, to: .hidden)
+        try check(model.drop([fixture.id], into: .hidden), "layout drop accepts the identified fixture")
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(100))
+            if !model.busy && model.preferences.value.groups[fixture.id] == .hidden { break }
+        }
         try check(model.message == nil && model.physicalGroup(of: fixture) == .hidden, "native item moved into hidden section")
         model.toggle()
         try await Task.sleep(for: .milliseconds(350))
@@ -75,6 +79,7 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         try check(model.message == nil && model.physicalGroup(of: fixture) == .visible, "item restored to visible section")
         model.recoverAll()
         try check(!model.isEnabled, "pause removes separators and restores menu bar")
+        try check(!model.drop([fixture.id], into: .hidden), "paused layout rejects drops")
     }
     func finish(error: String?) {
         model.stop()

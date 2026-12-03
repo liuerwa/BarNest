@@ -31,9 +31,37 @@ enum ItemClassifier {
     }
 }
 
+// Control Center hosts other apps' status items. Its process name and icon
+// alone say nothing about which item occupies a particular window.
+struct StatusItemLabel {
+    let name: String
+    let movable: Bool
+
+    static let host = "com.apple.controlcenter"
+    private static let systemLabels = ["clock": "日期与时间", "wifi": "Wi-Fi", "battery": "电池",
+                                       "controlcenter": "控制中心", "bentobox-0": "控制中心",
+                                       "spotlight": "聚焦搜索", "siri": "Siri"]
+
+    static func resolve(bundle: String, appName: String?, windowTitle: String, axTitle: String, axID: String) -> Self? {
+        if bundle != host {
+            let name = appName ?? (axTitle.isEmpty ? windowTitle : axTitle)
+            return name.isEmpty ? nil : Self(name: name, movable: true)
+        }
+        let identifier = axID.lowercased()
+        let key = identifier.hasPrefix("com.apple.menuextra.") ? String(identifier.dropFirst("com.apple.menuextra.".count)) : windowTitle.lowercased()
+        if let name = systemLabels[key] {
+            return Self(name: name, movable: !["clock", "controlcenter", "bentobox-0", "siri", "spotlight"].contains(key))
+        }
+        if !axTitle.isEmpty { return Self(name: axTitle, movable: true) }
+        guard !windowTitle.isEmpty, windowTitle != host, !windowTitle.hasPrefix("Item-") else { return nil }
+        return Self(name: windowTitle, movable: true)
+    }
+}
+
 @MainActor
 final class MenuBarScanner {
     private let accessibility = AccessibilityCatalog()
+    private(set) var unidentifiedCount = 0
     func invalidate() { accessibility.invalidate() }
     var accessibilityReport: [[String: Any]] {
         accessibility.entries.map { ["app": $0.app.bundleIdentifier ?? "", "title": $0.title, "identifier": $0.identifier, "frame": NSStringFromRect($0.frame)] }
@@ -58,29 +86,30 @@ final class MenuBarScanner {
             return (wid, pid, frame, info[kCGWindowName as String] as? String ?? "", info[kCGWindowIsOnscreen as String] as? Bool ?? false)
         }.sorted { $0.2.minX == $1.2.minX ? $0.0 < $1.0 : $0.2.minX < $1.2.minX }
 
+        unidentifiedCount = 0
         return candidates.compactMap { wid, pid, frame, title, onScreen in
             let owner = NSRunningApplication(processIdentifier: pid)
-            let accessible = accessibility.match(frame: frame)
-            // macOS 26 hosts status items in Control Center. Their window title
-            // usually identifies the originating app; the hosting PID is retained
-            // for event delivery and must not be replaced with the app's PID.
-            let titleApp = NSRunningApplication.runningApplications(withBundleIdentifier: title).first
-            let app = accessible?.app ?? titleApp ?? owner
+            let titleApp = title.isEmpty ? nil : NSRunningApplication.runningApplications(withBundleIdentifier: title).first
+            // Trust an explicit source bundle over an AX element at a stale position.
+            let accessible = accessibility.match(frame: frame).flatMap { entry in
+                titleApp == nil || entry.app.processIdentifier == titleApp?.processIdentifier ? entry : nil
+            }
+            let app = titleApp ?? accessible?.app ?? owner
             let bundle = app?.bundleIdentifier ?? "pid.\(pid)"
             guard bundle != Bundle.main.bundleIdentifier, !title.hasPrefix("BarNest.") else { return nil }
+            guard let label = StatusItemLabel.resolve(bundle: bundle, appName: app?.localizedName, windowTitle: title,
+                                                      axTitle: accessible?.title ?? "", axID: accessible?.identifier ?? "") else {
+                unidentifiedCount += 1
+                return nil
+            }
             let identityTitle = accessible.flatMap { $0.identifier.isEmpty ? nil : $0.identifier } ?? title
             let base = "\(bundle)|\(identityTitle)"
             let ordinal = occurrences[base, default: 0]
             occurrences[base] = ordinal + 1
-            let accessibleTitle = accessible.flatMap { $0.title.isEmpty ? nil : $0.title }
-            let rawName = accessible?.app.localizedName ?? accessibleTitle ?? titleApp?.localizedName ?? (title.isEmpty ? owner?.localizedName : title) ?? "菜单栏图标"
-            let friendly: [String: String] = ["Clock": "日期与时间", "WiFi": "Wi-Fi", "Battery": "电池", "BentoBox-0": "控制中心", "Spotlight": "聚焦搜索", "Siri": "Siri"]
-            let name = friendly[title] ?? rawName
-            let protected = ["Clock", "BentoBox-0", "Siri", "Spotlight"].contains(title) ||
-                (bundle == "com.apple.controlcenter" && title.isEmpty)
             return MenuBarItem(id: "\(base)|\(ordinal)", windowID: wid, ownerPID: pid,
-                               ownerBundleID: bundle, title: title, name: name, frame: frame,
-                               isOnScreen: onScreen, isMovable: !protected, fallbackIcon: app?.icon, accessibilityElement: accessible?.element, sourcePID: accessible?.app.processIdentifier ?? app?.processIdentifier)
+                               ownerBundleID: bundle, title: title, name: label.name, frame: frame,
+                               isOnScreen: onScreen, isMovable: label.movable, fallbackIcon: bundle == StatusItemLabel.host ? nil : app?.icon,
+                               accessibilityElement: accessible?.element, sourcePID: app?.processIdentifier)
         }
     }
 

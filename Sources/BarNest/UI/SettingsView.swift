@@ -125,6 +125,14 @@ struct SettingsView: View {
                         }
                     }.padding(28)
                 }
+                if model.selection == .layout && model.canEditLayout {
+                    HStack {
+                        Text("拖到分组").foregroundStyle(.secondary)
+                        ForEach(ItemGroup.allCases) { group in
+                            GroupDropTarget(model: model, group: group)
+                        }
+                    }.font(.system(size: 12)).padding(.vertical, 6)
+                }
                 Divider()
                 HStack {
                     Text(model.busy ? "正在调整图标…" : "\(model.items.count) 个图标 · 设置自动保存")
@@ -236,21 +244,30 @@ private struct LayoutSettings: View {
     @State private var search = ""
     var body: some View {
         VStack(spacing: 16) {
-            NestCard(title: "安排你的菜单栏", subtitle: "拖动下方图标可排序、跨组收纳。也可以按住 ⌘，直接拖动顶部菜单栏中的图标。") {
+            NestCard(title: "安排你的菜单栏", subtitle: "拖动图标左侧的手柄可排序，拖到窗口底部的分组可收纳。也可用每行右侧的分组菜单。") {
                 HStack {
                     Toggle("临时展开全部分界线", isOn: Binding(get: { model.isEditingLayout }, set: { model.setEditing($0) }))
                         .disabled(!model.isEnabled)
                     Spacer()
-                    Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }.help("刷新图标")
+                    Button { model.rescanLayout() } label: { Image(systemName: "arrow.clockwise") }.help("刷新图标")
                 }.font(.system(size: 12))
                 HStack(spacing: 5) {
                     Text("锁形分界线").foregroundStyle(.secondary)
                     Image(systemName: "chevron.right").font(.system(size: 8))
                     Text("始终隐藏  |  收纳图标  /  始终显示")
                 }.font(.system(size: 10)).foregroundStyle(.secondary)
+                if model.unidentifiedCount > 0 {
+                    Text("还有 \(model.unidentifiedCount) 个菜单栏窗口暂时无法识别来源。")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
                 if !model.permissions.accessibility {
-                    Button("前往授权辅助功能，启用拖动和分组") { model.selection = .permissions }
-                        .buttonStyle(.bordered)
+                    Button("授权辅助功能以识别和移动图标") { model.permissions.requestAccessibility() }
+                }
+                if !model.permissions.screenRecording && (model.unidentifiedCount > 0 || !model.layoutTargetsReady) {
+                    Button("授权屏幕录制以识别菜单栏窗口和分界线") { model.permissions.requestScreenRecording() }
+                }
+                if model.isEnabled && model.permissions.accessibility && model.permissions.screenRecording && !model.layoutTargetsReady {
+                    Text("正在定位菜单栏分界线。若持续无法拖动，请暂停收纳后重新启用。")
                 }
             }
             TextField("搜索应用或图标名称", text: $search)
@@ -277,9 +294,7 @@ private struct LayoutSettings: View {
                     }
                 }
                 .dropDestination(for: String.self) { identifiers, _ in
-                    guard model.isEnabled, let id = identifiers.first, let item = model.items.first(where: { $0.id == id }), item.isMovable, !model.busy else { return false }
-                    Task { await model.changeGroup(item, to: group) }
-                    return true
+                    return model.drop(identifiers, into: group)
                 }
             }
             HStack {
@@ -293,6 +308,21 @@ private struct LayoutSettings: View {
     }
 }
 
+private struct GroupDropTarget: View {
+    @ObservedObject var model: AppModel
+    let group: ItemGroup
+    @State private var targeted = false
+
+    var body: some View {
+        Label(group.title, systemImage: group.symbol)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(targeted ? Color.nestAccent.opacity(0.3) : Color.secondary.opacity(0.1), in: Capsule())
+            .contentShape(Rectangle())
+            .dropDestination(for: String.self) { ids, _ in return model.drop(ids, into: group) }
+                isTargeted: { targeted = $0 }
+    }
+}
+
 private struct LayoutRow: View {
     @ObservedObject var model: AppModel
     let item: MenuBarItem
@@ -300,7 +330,13 @@ private struct LayoutRow: View {
     let index: Int
     var body: some View {
         HStack(spacing: 10) {
-            ItemIcon(model: model, item: item, size: 25)
+            if item.isMovable && model.canEditLayout {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                    ItemIcon(model: model, item: item, size: 25)
+                }.padding(3).contentShape(Rectangle()).draggable(item.id)
+                    .help("拖动到分组或其他图标")
+            } else { ItemIcon(model: model, item: item, size: 25) }
             VStack(alignment: .leading, spacing: 2) {
                 TextField(item.name, text: Binding(get: { model.preferences.value.aliases[item.id] ?? "" }, set: { model.preferences.value.aliases[item.id] = $0 }))
                     .textFieldStyle(.plain).font(.system(size: 12, weight: .medium))
@@ -312,19 +348,18 @@ private struct LayoutRow: View {
             } else {
                 HStack(spacing: 3) {
                     Button { Task { await model.reorder(source: item.id, before: neighbors[index - 1].id) } } label: { Image(systemName: "chevron.up") }
-                        .disabled(index == 0 || model.busy || !model.isEnabled)
+                        .disabled(index == 0 || !model.canEditLayout)
                     Button { Task { await model.reorder(source: neighbors[index + 1].id, before: item.id) } } label: { Image(systemName: "chevron.down") }
-                        .disabled(index + 1 >= neighbors.count || model.busy || !model.isEnabled || (index + 1 < neighbors.count && !neighbors[index + 1].isMovable))
+                        .disabled(index + 1 >= neighbors.count || !model.canEditLayout || (index + 1 < neighbors.count && !neighbors[index + 1].isMovable))
                 }.buttonStyle(.borderless).font(.system(size: 9))
                 Picker("分组", selection: Binding(get: { model.group(of: item) }, set: { group in Task { await model.changeGroup(item, to: group) } })) {
                     ForEach(ItemGroup.allCases) { Text($0.title).tag($0) }
-                }.labelsHidden().frame(width: 100).disabled(model.busy || !model.isEnabled)
+                }.labelsHidden().frame(width: 100).disabled(!model.canEditLayout)
             }
         }.padding(.vertical, 9)
         .contentShape(Rectangle())
-        .draggable(item.id)
         .dropDestination(for: String.self) { identifiers, _ in
-            guard model.isEnabled, let id = identifiers.first, id != item.id, !model.busy else { return false }
+            guard model.canEditLayout, let id = identifiers.first, id != item.id else { return false }
             Task { await model.reorder(source: id, before: item.id) }
             return true
         }
@@ -413,11 +448,11 @@ private struct PermissionSettings: View {
                     model.permissions.requestAccessibility()
                 }
                 Divider()
-                permissionRow("屏幕录制", detail: "读取菜单栏图标图像；图像仅保存在内存，不会上传。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
+                permissionRow("屏幕录制", detail: "识别系统托管的菜单栏窗口、定位分组分界线，并读取图标图像。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
                     model.permissions.requestScreenRecording()
                 }
                 HStack {
-                    Button("重新检查权限") { model.permissions.refresh(); model.refresh() }
+                    Button("重新检查权限") { model.rescanLayout() }
                     Spacer()
                     Text("授权后若未生效，请退出并重新打开小栏。")
                         .font(.system(size: 10)).foregroundStyle(.secondary)

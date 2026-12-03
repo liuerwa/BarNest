@@ -16,7 +16,7 @@ final class AccessibilityCatalog {
 
     func invalidate() { lastRefresh = .distantPast }
     func update() {
-        guard AXIsProcessTrusted() else { entries = []; return }
+        guard AXIsProcessTrusted() else { entries = []; elements.removeAll(); invalidate(); return }
         if Date().timeIntervalSince(lastRefresh) > 15 {
             lastRefresh = Date()
             elements.removeAll()

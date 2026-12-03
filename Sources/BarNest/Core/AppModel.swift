@@ -42,6 +42,15 @@ final class AppModel: NSObject, ObservableObject {
         super.init()
     }
 
+    var unidentifiedCount: Int { scanner.unidentifiedCount }
+    var layoutTargetsReady: Bool { boundary(for: .hidden) != nil && boundary(for: .alwaysHidden) != nil }
+    var canEditLayout: Bool { isEnabled && permissions.accessibility && layoutTargetsReady && !busy }
+
+    func rescanLayout() {
+        scanner.invalidate()
+        refresh()
+    }
+
     var isPanelVisible: Bool { panel?.isVisible == true }
     func capturePanelForTesting(to url: URL) -> Bool { panel?.captureForTesting(to: url) ?? false }
     func physicalGroup(of item: MenuBarItem) -> ItemGroup {
@@ -337,6 +346,7 @@ final class AppModel: NSObject, ObservableObject {
         let mouseY = mouseScreen.map { Int((NSScreen.screens[0].frame.maxY - $0.frame.maxY).rounded()) }
         let selected = mouseY.flatMap { grouped[$0] }.flatMap { $0.count >= expected ? $0 : nil }
             ?? grouped.values.first(where: { $0.count >= expected }) ?? []
+        hostedWindowIDs.removeAll()
         if selected.count >= expected {
             let ordered = Array(selected.suffix(expected))
             hostedWindowIDs["entry"] = ordered[0].0
@@ -396,6 +406,12 @@ final class AppModel: NSObject, ObservableObject {
         preferences.ordered(items.filter { self.group(of: $0) == group }, id: \.id)
     }
     var panelItems: [MenuBarItem] { items(in: .hidden) }
+
+    func drop(_ ids: [String], into group: ItemGroup) -> Bool {
+        guard canEditLayout, let id = ids.first, let item = items.first(where: { $0.id == id }), item.isMovable else { return false }
+        Task { await changeGroup(item, to: group) }
+        return true
+    }
 
     func changeGroup(_ item: MenuBarItem, to group: ItemGroup) async {
         guard isEnabled, !busy else { return }
