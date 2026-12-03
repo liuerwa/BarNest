@@ -46,6 +46,12 @@ struct CoreChecks {
         try check(ambiguous.isEmpty, "ambiguous positions and reused windows cannot inherit an old metric")
         try check(Set(StateMetric.allCases.compactMap { StateMetric.named($0.identifier)?.label }).count == 6, "six distinct labels from explicit State item identifiers")
 
+        func defaultGroup(_ bundle: String, movable: Bool = true) -> ItemGroup? {
+            MenuBarItem(id: bundle, windowID: 1, ownerPID: 1, ownerBundleID: bundle, title: "", name: "", frame: .zero, isOnScreen: true, isMovable: movable, fallbackIcon: nil).initialGroup
+        }
+        try check(defaultGroup("com.apple.controlcenter", movable: false) == .visible && defaultGroup("com.apple.TextInputMenuAgent") == .visible, "system items remain visible")
+        try check(defaultGroup("com.better365.menubar") == .hidden && defaultGroup("pid.123") == nil, "only identified third-party items default to regular collection")
+
         let suiteName = "local.barnest.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }

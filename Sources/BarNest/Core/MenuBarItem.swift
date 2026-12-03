@@ -13,6 +13,11 @@ struct MenuBarItem: Identifiable {
     let isOnScreen: Bool
     let isMovable: Bool
     let fallbackIcon: NSImage?
+    var initialGroup: ItemGroup? {
+        if ownerBundleID.hasPrefix("com.apple.") { return .visible }
+        guard isMovable, !ownerBundleID.hasPrefix("pid."), ownerBundleID.contains(".") else { return nil }
+        return .hidden
+    }
     var accessibilityElement: AXUIElement? = nil
     var sourcePID: pid_t? = nil
     var previousID: String? = nil

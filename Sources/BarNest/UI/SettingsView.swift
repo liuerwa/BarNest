@@ -270,6 +270,12 @@ private struct LayoutSettings: View {
                     Text("正在定位菜单栏分界线。若持续无法拖动，请暂停收纳后重新启用。")
                 }
             }
+            NestCard(title: "默认分组", subtitle: "首次启用后，系统图标常驻菜单栏，第三方图标收纳到小栏。") {
+                Text("收纳图标可以通过浮窗或展开菜单栏访问。始终隐藏的图标可在此页改回其他分组。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("为未分组图标应用默认规则") { model.scheduleDefaultLayout() }
+                    .disabled(!model.canEditLayout || !model.permissions.screenRecording)
+            }
             TextField("搜索应用或图标名称", text: $search)
                 .textFieldStyle(.roundedBorder)
             ForEach(ItemGroup.allCases) { group in

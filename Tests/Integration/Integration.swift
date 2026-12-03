@@ -50,6 +50,11 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         }
         try check(!model.name(of: fixture).isEmpty, "fixture identified")
         model.message = nil
+        let failures = await model.applyDefaults(to: [fixture])
+        try check(failures.isEmpty && model.preferences.value.groups[fixture.id] == .hidden && model.physicalGroup(of: fixture) == .hidden, "default rule collects the native third-party fixture")
+        await model.changeGroup(fixture, to: .visible)
+        _ = await model.applyDefaults(to: [fixture])
+        try check(model.preferences.value.groups[fixture.id] == .visible && model.physicalGroup(of: fixture) == .visible, "explicit visible choice survives reapplying defaults")
         try check(model.drop([fixture.id], into: .hidden), "layout drop accepts the identified fixture")
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(100))

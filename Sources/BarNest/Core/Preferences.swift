@@ -69,6 +69,7 @@ struct StoredPreferences: Codable {
     var order: [String] = []
     var aliases: [String: String] = [:]
     var hasCompletedSetup: Bool = false
+    var firstLayoutPending: Bool?
 }
 
 @MainActor

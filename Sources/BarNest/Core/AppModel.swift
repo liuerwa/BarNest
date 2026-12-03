@@ -25,6 +25,7 @@ final class AppModel: NSObject, ObservableObject {
     private var entry: NSStatusItem?
     private var hidden: NSStatusItem?
     private var always: NSStatusItem?
+    private var defaultLayoutTask: Task<Void, Never>?
     private var refreshTimer: Timer?
     private var collapseTask: Task<Void, Never>?
     private var returnTasks: [String: Task<Void, Never>] = [:]
@@ -162,11 +163,13 @@ final class AppModel: NSObject, ObservableObject {
         hidden = makeDivider(name: "BarNest.Hidden", symbol: "line.diagonal")
         always = makeDivider(name: "BarNest.Always", symbol: "lock.fill")
         isEnabled = true
-        isExpanded = !preferences.value.hasCompletedSetup
+        isExpanded = false
+        if !preferences.value.hasCompletedSetup { preferences.value.firstLayoutPending = true }
+        let restoreSaved = preferences.value.firstLayoutPending != true && !preferences.value.groups.isEmpty
         preferences.value.hasCompletedSetup = true
         updateDividers()
         refresh()
-        if permissions.accessibility && !preferences.value.groups.isEmpty {
+        if permissions.accessibility && restoreSaved {
             Task {
                 try? await Task.sleep(for: .milliseconds(650))
                 self.refresh()
@@ -187,6 +190,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func disable() {
+        defaultLayoutTask?.cancel()
+        defaultLayoutTask = nil
         panel?.close()
         collapseTask?.cancel()
         for task in returnTasks.values { task.cancel() }
@@ -208,6 +213,7 @@ final class AppModel: NSObject, ObservableObject {
     func recoverAll() {
         guard !busy else { return }
         disable()
+        preferences.value.firstLayoutPending = false
         preferences.value.groups = [:]
         preferences.value.order = []
         message = "已恢复全部图标显示。重新启用后，可以再次配置收纳布局。"
@@ -388,6 +394,7 @@ final class AppModel: NSObject, ObservableObject {
         let y = dividerFrame(entry)?.minY ?? CGDisplayBounds(CGMainDisplayID()).minY
         items = scanner.scan(excluding: ownWindowIDs, menuBarY: y)
         preferences.migrateStateIDs(items)
+        if preferences.value.firstLayoutPending == true { scheduleDefaultLayout() }
         menuActivity.prune()
         for pid in Set(items.map { $0.sourcePID ?? $0.ownerPID }) { menuActivity.watch(pid) }
         if settingsWindow?.isVisible == true || panel?.isVisible == true {
@@ -397,6 +404,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func group(of item: MenuBarItem) -> ItemGroup {
         if let group = preferences.value.groups[item.id] { return group }
+        if !preferences.value.hasCompletedSetup, let preview = item.initialGroup { return preview }
         return ItemClassifier.group(item: item.frame, hiddenBoundary: dividerFrame(hidden), alwaysBoundary: dividerFrame(always))
     }
     func name(of item: MenuBarItem) -> String {
@@ -449,6 +457,37 @@ final class AppModel: NSObject, ObservableObject {
             preferences.value.groups[source] = group(of: target)
             preferences.move(source, before: destination, allIDs: items.map(\.id))
         } catch { message = error.localizedDescription }
+    }
+
+    func scheduleDefaultLayout() {
+        guard defaultLayoutTask == nil, canEditLayout, permissions.screenRecording,
+              !items.isEmpty else { return }
+        defaultLayoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard canEditLayout else { defaultLayoutTask = nil; return }
+            let failures = await applyDefaults(to: items)
+            guard !Task.isCancelled else { return }
+            preferences.value.firstLayoutPending = false
+            defaultLayoutTask = nil
+            if !failures.isEmpty { message = "以下图标未能归位，可再次应用默认分组：" + failures.joined(separator: "、") }
+        }
+    }
+
+    func applyDefaults(to candidates: [MenuBarItem]) async -> [String] {
+        var failures: [String] = []
+        for candidate in candidates {
+            guard !Task.isCancelled, isEnabled else { break }
+            guard let item = items.first(where: { $0.windowID == candidate.windowID && $0.id == candidate.id }),
+                  preferences.value.groups[item.id] == nil, let desired = item.initialGroup else { continue }
+            if physicalGroup(of: item) == desired {
+                preferences.value.groups[item.id] = desired
+            } else if item.isMovable {
+                await changeGroup(item, to: desired)
+                if preferences.value.groups[item.id] != desired { failures.append(name(of: item)) }
+            }
+        }
+        return failures
     }
 
     func applySavedLayout() async {

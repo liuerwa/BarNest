@@ -19,7 +19,7 @@ else
 fi
 SWIFT_SOURCES=(Sources/BarNest/**/*.swift)
 xcrun swiftc "${SWIFT_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "$BINARY_DIR/BarNest"
-APP_DIR="$TASK_ROOT/build/BarNest.app"
+APP_DIR="${BARNEST_BUILD_DIR:-$TASK_ROOT/build}/BarNest.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BINARY_DIR/BarNest" "$APP_DIR/Contents/MacOS/BarNest.new"
 mv -f "$APP_DIR/Contents/MacOS/BarNest.new" "$APP_DIR/Contents/MacOS/BarNest"
