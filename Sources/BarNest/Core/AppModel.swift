@@ -387,6 +387,7 @@ final class AppModel: NSObject, ObservableObject {
         guard !busy else { return }
         let y = dividerFrame(entry)?.minY ?? CGDisplayBounds(CGMainDisplayID()).minY
         items = scanner.scan(excluding: ownWindowIDs, menuBarY: y)
+        preferences.migrateStateIDs(items)
         menuActivity.prune()
         for pid in Set(items.map { $0.sourcePID ?? $0.ownerPID }) { menuActivity.watch(pid) }
         if settingsWindow?.isVisible == true || panel?.isVisible == true {

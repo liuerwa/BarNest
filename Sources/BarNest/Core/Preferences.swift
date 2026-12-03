@@ -93,6 +93,25 @@ final class Preferences: ObservableObject {
         }
     }
 
+    func migrateStateIDs(_ items: [MenuBarItem]) {
+        var next = value
+        var changed = false
+        for item in items {
+            guard let old = item.previousID else { continue }
+            if let group = next.groups.removeValue(forKey: old) {
+                if next.groups[item.id] == nil { next.groups[item.id] = group }; changed = true
+            }
+            if let alias = next.aliases.removeValue(forKey: old) {
+                if next.aliases[item.id] == nil { next.aliases[item.id] = alias }; changed = true
+            }
+            if let index = next.order.firstIndex(of: old) {
+                if next.order.contains(item.id) { next.order.remove(at: index) } else { next.order[index] = item.id }
+                changed = true
+            }
+        }
+        if changed { value = next }
+    }
+
     func ordered<T>(_ items: [T], id: (T) -> String) -> [T] {
         let indices = Dictionary(value.order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
         return items.enumerated().sorted {

@@ -32,6 +32,20 @@ struct CoreChecks {
         try check(hosted("WiFi")?.name == "Wi-Fi", "screen metadata identifies a system icon even without AX")
         try check(StatusItemLabel.resolve(bundle: "local.fixture", appName: "测试应用", windowTitle: "", axTitle: "", axID: "")?.name == "测试应用", "known source app survives redaction")
 
+        let display = CGRect(x: -1000, y: -56, width: 1000, height: 800)
+        func replica(_ id: CGWindowID, _ right: CGFloat) -> StateWindowCatalog.Window {
+            .init(id: id, title: StateMetric.bundle, frame: CGRect(x: -right - 46, y: -56, width: 46, height: 30))
+        }
+        var catalog = StateWindowCatalog()
+        let positions: [StateMetric: CGFloat] = [.cpu: 100, .fan: 146]
+        let initial = catalog.resolve([replica(9, 146), replica(3, 100)], sourcePID: 42, displays: [display], positions: positions)
+        try check(initial == [9: .fan, 3: .cpu], "anonymous State windows resolve by saved positions on external display")
+        let moved = catalog.resolve([replica(9, 100), replica(3, 146)], sourcePID: 42, displays: [display], positions: positions)
+        try check(moved == initial, "labels stay with windows after reordering")
+        let ambiguous = catalog.resolve([replica(9, 100), replica(3, 146)], sourcePID: 43, displays: [display], positions: [.cpu: 100, .fan: 100])
+        try check(ambiguous.isEmpty, "ambiguous positions and reused windows cannot inherit an old metric")
+        try check(Set(StateMetric.allCases.compactMap { StateMetric.named($0.identifier)?.label }).count == 6, "six distinct labels from explicit State item identifiers")
+
         let suiteName = "local.barnest.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }

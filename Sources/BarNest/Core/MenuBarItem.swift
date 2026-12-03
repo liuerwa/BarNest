@@ -15,6 +15,7 @@ struct MenuBarItem: Identifiable {
     let fallbackIcon: NSImage?
     var accessibilityElement: AXUIElement? = nil
     var sourcePID: pid_t? = nil
+    var previousID: String? = nil
 }
 
 enum ItemClassifier {
@@ -61,6 +62,17 @@ struct StatusItemLabel {
 @MainActor
 final class MenuBarScanner {
     private let accessibility = AccessibilityCatalog()
+    private var stateCatalog = StateWindowCatalog()
+    private var statePositions: [StateMetric: CGFloat] = [:]
+    private var lastStateRead = Date.distantPast
+
+    private func preferredStatePositions() -> [StateMetric: CGFloat] {
+        if Date().timeIntervalSince(lastStateRead) >= 10 {
+            statePositions = StateMetric.preferredPositions()
+            lastStateRead = Date()
+        }
+        return statePositions
+    }
     private(set) var unidentifiedCount = 0
     func invalidate() { accessibility.invalidate() }
     var accessibilityReport: [[String: Any]] {
@@ -82,19 +94,28 @@ final class MenuBarScanner {
                   ItemClassifier.isCandidate(layer: info[kCGWindowLayer as String] as? Int ?? 0, frame: metadataFrame)
             else { return nil }
             let frame = WindowServer.frame(of: wid) ?? metadataFrame
-            if let menuBarY, abs(frame.minY - menuBarY) > 4 { return nil }
             return (wid, pid, frame, info[kCGWindowName as String] as? String ?? "", info[kCGWindowIsOnscreen as String] as? Bool ?? false)
         }.sorted { $0.2.minX == $1.2.minX ? $0.0 < $1.0 : $0.2.minX < $1.2.minX }
 
+        let stateWindows = candidates.compactMap { id, _, frame, title, _ -> StateWindowCatalog.Window? in
+            guard title == StateMetric.bundle || StateMetric.named(title) != nil else { return nil }
+            return .init(id: id, title: title, frame: frame)
+        }
+        let stateApp = NSRunningApplication.runningApplications(withBundleIdentifier: StateMetric.bundle).first
+        let screens = NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { CGDisplayBounds($0.uint32Value) } }
+        let metrics = stateCatalog.resolve(stateWindows, sourcePID: stateApp?.processIdentifier, displays: screens,
+                                           positions: preferredStatePositions())
         unidentifiedCount = 0
         return candidates.compactMap { wid, pid, frame, title, onScreen in
+            if let menuBarY, abs(frame.minY - menuBarY) > 4 { return nil }
             let owner = NSRunningApplication(processIdentifier: pid)
             let titleApp = title.isEmpty ? nil : NSRunningApplication.runningApplications(withBundleIdentifier: title).first
             // Trust an explicit source bundle over an AX element at a stale position.
             let accessible = accessibility.match(frame: frame).flatMap { entry in
                 titleApp == nil || entry.app.processIdentifier == titleApp?.processIdentifier ? entry : nil
             }
-            let app = titleApp ?? accessible?.app ?? owner
+            let metric = metrics[wid]
+            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? accessible?.app ?? owner
             let bundle = app?.bundleIdentifier ?? "pid.\(pid)"
             guard bundle != Bundle.main.bundleIdentifier, !title.hasPrefix("BarNest.") else { return nil }
             guard let label = StatusItemLabel.resolve(bundle: bundle, appName: app?.localizedName, windowTitle: title,
@@ -106,10 +127,13 @@ final class MenuBarScanner {
             let base = "\(bundle)|\(identityTitle)"
             let ordinal = occurrences[base, default: 0]
             occurrences[base] = ordinal + 1
-            return MenuBarItem(id: "\(base)|\(ordinal)", windowID: wid, ownerPID: pid,
-                               ownerBundleID: bundle, title: title, name: label.name, frame: frame,
+            let oldID = "\(base)|\(ordinal)"
+            let id = metric.map { "\(StateMetric.bundle)|\($0.identifier)|0" } ?? oldID
+            let name = metric.map { "State · \($0.label)" } ?? (bundle == StateMetric.bundle ? "State · 待识别监控项" : label.name)
+            return MenuBarItem(id: id, windowID: wid, ownerPID: pid,
+                               ownerBundleID: bundle, title: title, name: name, frame: frame,
                                isOnScreen: onScreen, isMovable: label.movable, fallbackIcon: bundle == StatusItemLabel.host ? nil : app?.icon,
-                               accessibilityElement: accessible?.element, sourcePID: app?.processIdentifier)
+                               accessibilityElement: accessible?.element, sourcePID: app?.processIdentifier, previousID: id == oldID ? nil : oldID)
         }
     }
 

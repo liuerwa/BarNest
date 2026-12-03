@@ -132,7 +132,7 @@ private struct IconPanelView: View {
                                 VStack(spacing: 6) {
                                     ItemIcon(model: model, item: item, size: model.preferences.value.panelIconSize)
                                     if model.preferences.value.panelShowsNames {
-                                        Text(model.name(of: item)).font(.system(size: 9)).lineLimit(1).frame(maxWidth: .infinity)
+                                        Text(model.name(of: item)).font(.system(size: 9)).multilineTextAlignment(.center).lineLimit(2).frame(maxWidth: .infinity)
                                     }
                                 }.frame(maxWidth: .infinity).frame(height: model.preferences.value.panelShowsNames ? 58 : 40)
                                     .padding(3).contentShape(RoundedRectangle(cornerRadius: 8))
