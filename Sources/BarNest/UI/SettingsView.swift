@@ -504,15 +504,26 @@ private struct PermissionSettings: View {
 }
 
 private struct AboutSettings: View {
+    @ObservedObject private var updater = ReleaseUpdater.shared
     var body: some View {
         VStack(spacing: 16) {
             NestCard(title: "BarNest · 小栏") {
-                Text("版本 0.1.0 · 为自己的 Mac 而做")
+                Text("版本 \(ReleaseUpdater.version)")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                 Text("支持普通折叠、聚合浮窗、临时显示、三组布局、图标排序、间距与入口外观设置。")
                     .font(.system(size: 12))
                 Text("本应用为独立实现，不含 iBar 的代码或付费功能激活逻辑。部分底层技术参考开源项目 Ice，使用 GPL-3.0 许可。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            NestCard(title: "软件更新") {
+                HStack {
+                    Button("检查更新") { updater.check() }.disabled(updater.busy)
+                    if let version = updater.available {
+                        Button("安装 \(version) 并重新打开") { updater.install() }.disabled(updater.busy)
+                    }
+                    Link("GitHub 版本页面", destination: ReleaseChannel.releases)
+                }
+                if !updater.status.isEmpty { Text(updater.status).font(.system(size: 12)).foregroundStyle(.secondary) }
             }
             NestCard(title: "兼容性与恢复") {
                 Text("菜单栏图标捕获和移动使用了 macOS 的非公开行为，不同系统版本、系统图标与第三方应用可能存在差异。无法获取实际图像时使用应用图标代替。")

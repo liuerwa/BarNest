@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(applicationItem)
         NSApp.mainMenu = menu
         model.start()
+        ReleaseUpdater.shared.start()
         if CommandLine.arguments.contains("--show-settings") { model.showSettings() }
     }
     @objc private func showSettings() { model.showSettings() }
@@ -37,7 +38,7 @@ if CommandLine.arguments.contains("--diagnostics") {
     let items = scanner.scan()
     let report: [String: Any] = [
         "app": "BarNest",
-        "version": "0.1.0",
+        "version": ReleaseUpdater.version,
         "os": ProcessInfo.processInfo.operatingSystemVersionString,
         "architecture": ProcessInfo.processInfo.machineArchitecture,
         "accessibility": AXIsProcessTrusted(),
