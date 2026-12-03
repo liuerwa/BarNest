@@ -4,13 +4,13 @@
 
 ## 安装与更新
 
-登录有仓库访问权限的 GitHub 账号，在 [Releases](https://github.com/liuerwa/BarNest/releases/latest) 下载 `BarNest-版本号-macOS-universal.zip`，退出已运行的小栏，解压后将 `BarNest.app` 放在固定、可写的位置，例如 `~/Applications`。支持 macOS 14 或更高版本。此个人发行版使用临时签名，未经 Apple 公证，替换开发版或升级后可能需要重新授权辅助功能和屏幕录制。
+登录有仓库访问权限的 GitHub 账号，在 [Releases](https://github.com/liuerwa/BarNest/releases/latest) 下载 `BarNest.dmg`。退出已运行的小栏，双击 DMG，将 `BarNest.app` 拖到同一窗口中的「Applications（应用程序）」文件夹，再从访达的「应用程序」打开小栏。支持 macOS 14 或更高版本。此个人发行版使用临时签名，未经 Apple 公证，替换开发版或升级后可能需要重新授权辅助功能和屏幕录制。
 
 应用启动时及运行期间每 24 小时检查一次新版本。「关于小栏 → 软件更新」也可手动检查。应用内更新需要本机已安装 GitHub CLI 并通过 `gh auth login` 登录有仓库权限的账号。点「安装新版本并重新打开」后，应用会下载 ZIP、验证 Ed25519 发布签名并替换当前程序。安装路径和用户偏好会保留。
 
 ## 发布新版本
 
-在 `Resources/Info.plist` 递增 `CFBundleShortVersionString`（三段式版本号）和 `CFBundleVersion`。运行 `./scripts/package-release.sh` 生成通用应用、ZIP、签名及 SHA256SUMS。提交并推送对应的源代码，创建与版本匹配的 `vX.Y.Z` GitHub Release，在同一个正式 Release 中上传这三个附件。应用从 GitHub 的 latest 正式版本检查更新。
+在 `Resources/Info.plist` 递增 `CFBundleShortVersionString`（三段式版本号）和 `CFBundleVersion`。运行 `./scripts/package-release.sh` 生成拖放安装用的 DMG、应用内更新用的 ZIP 及其签名、SHA256SUMS。提交并推送对应的源代码，创建与版本匹配的 `vX.Y.Z` GitHub Release，在同一个正式 Release 中上传这四个附件。应用从 GitHub 的 latest 正式版本检查更新。
 
 发布签名私钥保存在发布机的 `~/Library/Application Support/BarNestRelease/ed25519.key`，请单独备份并保密。仓库中仅包含公钥。迁移发布机时使用原私钥，以便已安装的客户端继续验证更新。
 
