@@ -7,12 +7,30 @@ if [[ "$BUILD_CONFIG" != release && "$BUILD_CONFIG" != debug ]]; then
   print -u2 'Usage: scripts/build.sh [release|debug]'
   exit 2
 fi
-swift build -c "$BUILD_CONFIG"
-BINARY_DIR="$(swift build -c "$BUILD_CONFIG" --show-bin-path)"
+# Compile directly: no package downloads, Xcode project, or SwiftPM manifest
+# loader is required. Package.swift remains available for standard IDE setups.
+BINARY_DIR="$TASK_ROOT/.build/$BUILD_CONFIG"
+mkdir -p "$BINARY_DIR"
+SWIFT_FLAGS=(-swift-version 5 -module-name BarNest -target "$(uname -m)-apple-macos14.0")
+if [[ "$BUILD_CONFIG" == release ]]; then
+  SWIFT_FLAGS+=(-O)
+else
+  SWIFT_FLAGS+=(-Onone -g)
+fi
+SWIFT_SOURCES=(Sources/BarNest/**/*.swift)
+xcrun swiftc "${SWIFT_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "$BINARY_DIR/BarNest"
 APP_DIR="$TASK_ROOT/build/BarNest.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$BINARY_DIR/BarNest" "$APP_DIR/Contents/MacOS/BarNest"
+cp "$BINARY_DIR/BarNest" "$APP_DIR/Contents/MacOS/BarNest.new"
+mv -f "$APP_DIR/Contents/MacOS/BarNest.new" "$APP_DIR/Contents/MacOS/BarNest"
 cp Resources/Info.plist "$APP_DIR/Contents/Info.plist"
+ICON_DIR="$TASK_ROOT/.build/AppIcon.iconset"
+if [[ ! -f "$TASK_ROOT/.build/AppIcon.icns" || scripts/make-icon.swift -nt "$TASK_ROOT/.build/AppIcon.icns" ]]; then
+  xcrun swift scripts/make-icon.swift "$ICON_DIR"
+  iconutil -c icns "$ICON_DIR" -o "$TASK_ROOT/.build/AppIcon.icns"
+fi
+cp "$TASK_ROOT/.build/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP_DIR/Contents/Resources/"
 # Reuse a local signing identity so privacy grants survive rebuilds. An ad-hoc
 # signature is sufficient to run, but macOS may request permission again.
 SIGN_IDENTITY="${BARNEST_SIGN_IDENTITY:--}"

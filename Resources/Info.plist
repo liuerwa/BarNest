@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>BarNest</string>
 <key>CFBundleIdentifier</key><string>local.barnest.mac</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleName</key><string>BarNest</string>
 <key>CFBundleDisplayName</key><string>小栏 BarNest</string>
 <key>CFBundlePackageType</key><string>APPL</string>

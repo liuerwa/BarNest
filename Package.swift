@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "BarNest", targets: ["BarNest"])],
     targets: [
-        .executableTarget(name: "BarNest", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "BarNestTests", dependencies: ["BarNest"])
-    ]
+        .executableTarget(name: "BarNest")
+    ],
+    swiftLanguageModes: [.v5]
 )
