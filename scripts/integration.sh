@@ -18,7 +18,7 @@ cat > "$INTEGRATION_DIR/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$INTEGRATION_DIR"
-"$INTEGRATION_DIR/Contents/MacOS/BarNestIntegration"
+"$INTEGRATION_DIR/Contents/MacOS/BarNestIntegration" "$@"
 python3 - <<'PY'
 import json, sys
 r = json.load(open('/tmp/barnest-integration.json'))

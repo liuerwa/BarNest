@@ -29,6 +29,9 @@ struct CoreChecks {
         try check(hosted() == nil && hosted("Item-0") == nil, "redacted hosted windows do not impersonate Control Center")
         try check(hosted("", "电池", "com.apple.menuextra.battery")?.movable == true, "AX identifies a movable battery with no window title")
         try check(hosted("", "时钟", "com.apple.menuextra.clock")?.movable == false, "redacted clock remains protected")
+        try check(hosted("AudioVideoModule")?.movable == false, "privacy indicator window cannot be hidden")
+        try check(hosted("", "音频和视频控制", "com.apple.menuextra.audiovideo")?.movable == false, "AX privacy indicator cannot be moved")
+        try check(hosted("AudioVideoModule")?.name == "屏幕录制与隐私指示器", "privacy indicator explains its purpose")
         try check(hosted("WiFi")?.name == "Wi-Fi", "screen metadata identifies a system icon even without AX")
         try check(StatusItemLabel.resolve(bundle: "local.fixture", appName: "测试应用", windowTitle: "", axTitle: "", axID: "")?.name == "测试应用", "known source app survives redaction")
 

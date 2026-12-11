@@ -48,6 +48,7 @@ final class AppModel: NSObject, ObservableObject {
     var canEditLayout: Bool { isEnabled && permissions.accessibility && layoutTargetsReady && !busy }
 
     func rescanLayout() {
+        capture.invalidate()
         scanner.invalidate()
         refresh()
     }
@@ -227,7 +228,8 @@ final class AppModel: NSObject, ObservableObject {
             else {
                 refresh()
                 panel?.show(anchor: entryAnchor)
-                Task { await capture.update(items) }
+                capture.invalidate()
+                Task { await capture.update(panelItems) }
             }
         } else {
             isExpanded.toggle()
@@ -397,12 +399,15 @@ final class AppModel: NSObject, ObservableObject {
         if preferences.value.firstLayoutPending == true { scheduleDefaultLayout() }
         menuActivity.prune()
         for pid in Set(items.map { $0.sourcePID ?? $0.ownerPID }) { menuActivity.watch(pid) }
-        if settingsWindow?.isVisible == true || panel?.isVisible == true {
+        if panel?.isVisible == true {
+            Task { await capture.update(panelItems) }
+        } else if settingsWindow?.isVisible == true && selection == .layout {
             Task { await capture.update(items) }
         }
     }
 
     func group(of item: MenuBarItem) -> ItemGroup {
+        if !item.isMovable { return .visible }
         if let group = preferences.value.groups[item.id] { return group }
         if !preferences.value.hasCompletedSetup, let preview = item.initialGroup { return preview }
         return ItemClassifier.group(item: item.frame, hiddenBoundary: dividerFrame(hidden), alwaysBoundary: dividerFrame(always))
@@ -424,6 +429,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func changeGroup(_ item: MenuBarItem, to group: ItemGroup) async {
         guard isEnabled, !busy else { return }
+        guard item.isMovable else { message = item.movementRestriction; return }
         guard let target = boundary(for: group) else { message = "菜单栏图标尚未就绪，请稍后刷新；聚合模式需要屏幕录制权限。"; return }
         busy = true
         defer { busy = false; refresh() }

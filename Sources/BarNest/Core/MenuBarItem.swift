@@ -13,6 +13,10 @@ struct MenuBarItem: Identifiable {
     let isOnScreen: Bool
     let isMovable: Bool
     let fallbackIcon: NSImage?
+    var movementRestriction: String? {
+        guard !isMovable else { return nil }
+        return name == "屏幕录制与隐私指示器" ? "macOS 隐私指示器，由系统管理，不能通过小栏隐藏。" : "这个系统图标不支持移动。"
+    }
     var initialGroup: ItemGroup? {
         if ownerBundleID.hasPrefix("com.apple.") { return .visible }
         guard isMovable, !ownerBundleID.hasPrefix("pid."), ownerBundleID.contains(".") else { return nil }
@@ -52,6 +56,10 @@ struct StatusItemLabel {
         if bundle != host {
             let name = appName ?? (axTitle.isEmpty ? windowTitle : axTitle)
             return name.isEmpty ? nil : Self(name: name, movable: true)
+        }
+        let privacyIdentifiers: Set<String> = ["audiovideomodule", "audiovideo", "com.apple.menuextra.audiovideo"]
+        if privacyIdentifiers.contains(windowTitle.lowercased()) || privacyIdentifiers.contains(axID.lowercased()) {
+            return Self(name: "屏幕录制与隐私指示器", movable: false)
         }
         let identifier = axID.lowercased()
         let key = identifier.hasPrefix("com.apple.menuextra.") ? String(identifier.dropFirst("com.apple.menuextra.".count)) : windowTitle.lowercased()

@@ -346,11 +346,11 @@ private struct LayoutRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 TextField(item.name, text: Binding(get: { model.preferences.value.aliases[item.id] ?? "" }, set: { model.preferences.value.aliases[item.id] = $0 }))
                     .textFieldStyle(.plain).font(.system(size: 12, weight: .medium))
-                Text(model.temporaryIDs.contains(item.id) ? "正在临时显示" : item.title.isEmpty ? item.ownerBundleID : item.title)
+                Text(item.movementRestriction ?? (model.temporaryIDs.contains(item.id) ? "正在临时显示" : item.title.isEmpty ? item.ownerBundleID : item.title))
                     .font(.system(size: 9)).foregroundStyle(.tertiary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if !item.isMovable {
-                Image(systemName: "lock").foregroundStyle(.secondary).help("这个系统图标不支持移动")
+                Image(systemName: "lock").foregroundStyle(.secondary).help(item.movementRestriction ?? "这个系统图标不支持移动")
             } else {
                 HStack(spacing: 3) {
                     Button { Task { await model.reorder(source: item.id, before: neighbors[index - 1].id) } } label: { Image(systemName: "chevron.up") }
@@ -454,9 +454,11 @@ private struct PermissionSettings: View {
                     model.permissions.requestAccessibility()
                 }
                 Divider()
-                permissionRow("屏幕录制", detail: "识别系统托管的菜单栏窗口、定位分组分界线，并读取图标图像。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
+                permissionRow("屏幕录制", detail: "识别菜单栏窗口及分界线，按需截取单个菜单栏图标。截图仅缓存在内存。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
                     model.permissions.requestScreenRecording()
                 }
+                Text("显示真实图标时会使用屏幕捕捉 API，macOS 可能显示紫色捕捉指示器。小栏不采集麦克风或系统声音，也不保存录屏文件。系统隐私指示器不能通过小栏隐藏。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack {
                     Button("重新检查权限") { model.rescanLayout() }
                     Spacer()

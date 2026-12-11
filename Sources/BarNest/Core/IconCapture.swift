@@ -20,14 +20,32 @@ private enum OffscreenCapture {
 final class IconCapture: ObservableObject {
     @Published private(set) var images: [String: NSImage] = [:]
     private var capturing = false
+    private var capturedWindows: [String: CGWindowID] = [:]
+    private var lastAttempts: [String: Date] = [:]
+    private var generation = 0
+
+    func invalidate() {
+        generation += 1
+        capturedWindows.removeAll()
+        lastAttempts.removeAll()
+    }
 
     func update(_ items: [MenuBarItem]) async {
         guard CGPreflightScreenCaptureAccess(), !capturing else { return }
+        let candidates = items.filter(\.isMovable)
+        let now = Date()
+        let pending = candidates.filter { capturedWindows[$0.id] != $0.windowID && now.timeIntervalSince(lastAttempts[$0.id] ?? .distantPast) > 30 }
+        guard !pending.isEmpty else { return }
+        let currentGeneration = generation
         capturing = true
         defer { capturing = false }
-        var next = images.filter { key, _ in items.contains { $0.id == key } }
+        var next = images
+        let active = Set(candidates.map(\.id))
+        capturedWindows = capturedWindows.filter { active.contains($0.key) }
+        lastAttempts = lastAttempts.filter { active.contains($0.key) }
         var failures: [MenuBarItem] = []
-        for item in items {
+        for item in pending {
+            lastAttempts[item.id] = now
             var pointer = UnsafeRawPointer(bitPattern: UInt(item.windowID))
             guard let ids = CFArrayCreate(nil, &pointer, 1, nil),
                   let cg = OffscreenCapture.capture(ids), cg.width > 1, cg.height > 1 else {
@@ -35,6 +53,7 @@ final class IconCapture: ObservableObject {
                 continue
             }
             next[item.id] = NSImage(cgImage: cg, size: item.frame.size)
+            capturedWindows[item.id] = item.windowID
         }
         // Request no permission here: the guard above is deliberate.
         if !failures.isEmpty, let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) {
@@ -47,10 +66,13 @@ final class IconCapture: ObservableObject {
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true
                 if let cg = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config) {
+                    guard currentGeneration == generation else { return }
                     next[item.id] = NSImage(cgImage: cg, size: window.frame.size)
+                    capturedWindows[item.id] = item.windowID
                 }
             }
         }
+        guard currentGeneration == generation else { return }
         images = next
     }
 }

@@ -45,6 +45,18 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         model.refresh()
         try check(model.isEnabled, "status items created")
         try check(model.permissions.accessibility && model.permissions.screenRecording, "existing development permissions available")
+        guard let reference = model.items.first else { throw IntegrationFailure(label: "no native reference window") }
+        let before = MenuBarScanner.frame(of: reference.windowID)
+        let indicator = MenuBarItem(id: "privacy-test", windowID: reference.windowID, ownerPID: reference.ownerPID,
+                                    ownerBundleID: StatusItemLabel.host, title: "AudioVideoModule", name: "屏幕录制与隐私指示器",
+                                    frame: reference.frame, isOnScreen: true, isMovable: false, fallbackIcon: nil)
+        model.preferences.value.groups[indicator.id] = .alwaysHidden
+        try check(model.group(of: indicator) == .visible, "stale saved group cannot hide the privacy indicator")
+        await model.changeGroup(indicator, to: .alwaysHidden)
+        try check(model.message?.contains("不能通过小栏隐藏") == true && MenuBarScanner.frame(of: reference.windowID) == before,
+                  "privacy indicator grouping is rejected without moving a native window")
+        if CommandLine.arguments.contains("--privacy-only") { return }
+        model.message = nil
         guard let fixture = model.items.first(where: { $0.ownerBundleID == "local.barnest.fixture" || $0.name.contains("BarNestFixture") || $0.title.contains("barnest.fixture") }) else {
             throw IntegrationFailure(label: "test fixture not found")
         }
