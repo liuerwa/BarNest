@@ -108,6 +108,23 @@ private final class EventRelay {
 @MainActor
 final class ItemEventController {
     private(set) var isBusy = false
+    private var batchCursor: CGPoint?
+    private var holdsBatchCursor = false
+
+    func beginMovementBatch() {
+        guard !holdsBatchCursor else { return }
+        batchCursor = CGEvent(source: nil)?.location
+        holdsBatchCursor = true
+        CGDisplayHideCursor(CGMainDisplayID())
+    }
+
+    func endMovementBatch() {
+        guard holdsBatchCursor else { return }
+        if let batchCursor { CGWarpMouseCursorPosition(batchCursor) }
+        self.batchCursor = nil
+        holdsBatchCursor = false
+        CGDisplayShowCursor(CGMainDisplayID())
+    }
 
     private func makeEvent(type: CGEventType, point: CGPoint, windowID: CGWindowID, pid: pid_t,
                            command: Bool = false, right: Bool = false, click: Bool = false) throws -> CGEvent {
@@ -120,7 +137,7 @@ final class ItemEventController {
         source.setLocalEventsFilterDuringSuppressionState(filter, state: .eventSuppressionStateSuppressionInterval)
         event.flags = command ? .maskCommand : []
         event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
-        event.setIntegerValueField(.eventSourceUserData, value: Int64.random(in: 1...Int64.max))
+        event.setIntegerValueField(.eventSourceUserData, value: MenuBarEvents.newTag())
         event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
         event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
         if let field = CGEventField(rawValue: 0x33) { event.setIntegerValueField(field, value: Int64(windowID)) }
@@ -140,23 +157,28 @@ final class ItemEventController {
         throw ItemEventError.busy
     }
 
-    func move(_ item: MenuBarItem, beside target: CGWindowID, toLeft: Bool) async throws {
+    func move(_ item: MenuBarItem, beside target: CGWindowID, toLeft: Bool,
+              acceptingPosition: ((CGRect) -> Bool)? = nil) async throws {
         guard AXIsProcessTrusted() else { throw ItemEventError.permission }
         guard item.isMovable else { throw ItemEventError.protectedItem }
         guard !isBusy else { throw ItemEventError.busy }
         isBusy = true
         defer { isBusy = false }
         try await waitForUserInput()
-        let mouse = CGEvent(source: nil)?.location
-        CGDisplayHideCursor(CGMainDisplayID())
+        let restoresCursor = !holdsBatchCursor
+        let mouse = restoresCursor ? CGEvent(source: nil)?.location : nil
+        if restoresCursor { CGDisplayHideCursor(CGMainDisplayID()) }
         defer {
-            if let mouse { CGWarpMouseCursorPosition(mouse) }
-            CGDisplayShowCursor(CGMainDisplayID())
+            if restoresCursor {
+                if let mouse { CGWarpMouseCursorPosition(mouse) }
+                CGDisplayShowCursor(CGMainDisplayID())
+            }
         }
         for attempt in 0..<3 {
             guard let original = MenuBarScanner.frame(of: item.windowID),
                   let destination = MenuBarScanner.frame(of: target) else { throw ItemEventError.unavailable }
-            if toLeft ? abs(original.maxX - destination.minX) < 3 : abs(original.minX - destination.maxX) < 3 { return }
+            if acceptingPosition == nil,
+               toLeft ? abs(original.maxX - destination.minX) < 3 : abs(original.minX - destination.maxX) < 3 { return }
             let endpoint = CGPoint(x: toLeft ? destination.minX : destination.maxX, y: destination.midY)
             let down = try makeEvent(type: .leftMouseDown, point: CGPoint(x: 20_000, y: 20_000),
                                      windowID: item.windowID, pid: item.ownerPID, command: true)
@@ -167,12 +189,30 @@ final class ItemEventController {
                 try await EventRelay().send(down, to: item.ownerPID)
                 try await Task.sleep(for: .milliseconds(60))
                 try await EventRelay().send(up, to: item.ownerPID)
+                var lastAcceptedFrame: CGRect?
+                var stableObservations = 0
                 for _ in 0..<15 {
                     try await Task.sleep(for: .milliseconds(30))
                     guard let current = MenuBarScanner.frame(of: item.windowID),
                           let other = MenuBarScanner.frame(of: target) else { break }
-                    if toLeft ? abs(current.maxX - other.minX) < 3 : abs(current.minX - other.maxX) < 3 { return }
+                    if let acceptingPosition {
+                        // Grouping needs a stable position inside the section,
+                        // not exact adjacency to a divider. Four equal samples
+                        // avoid accepting an intermediate animation frame.
+                        if abs(current.minY - other.minY) <= 4 && acceptingPosition(current) {
+                            stableObservations = current == lastAcceptedFrame ? stableObservations + 1 : 1
+                            lastAcceptedFrame = current
+                        } else {
+                            lastAcceptedFrame = nil
+                            stableObservations = 0
+                        }
+                    }
+                    let adjacent = toLeft ? abs(current.maxX - other.minX) < 3 : abs(current.minX - other.maxX) < 3
+                    if adjacent && (acceptingPosition?(current) ?? true) { return }
                 }
+                // Allow the normal native settling interval before accepting a
+                // section-only result; never retry a completed group change.
+                if stableObservations >= 4 { return }
             } catch {
                 fallback.post(tap: .cgSessionEventTap)
                 if attempt == 2 { throw error }

@@ -5,6 +5,8 @@ cd "$TASK_ROOT"
 mkdir -p .build/checks
 xcrun swiftc -swift-version 5 -parse-as-library \
   Sources/BarNest/Core/Preferences.swift \
+  Sources/BarNest/Core/LayoutPlanning.swift \
+  Sources/BarNest/Core/MenuBarEvents.swift \
   Sources/BarNest/Core/IconCapture.swift \
   Sources/BarNest/Core/StateMetrics.swift \
   Sources/BarNest/Core/MenuBarItem.swift \

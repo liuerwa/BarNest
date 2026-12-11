@@ -11,9 +11,12 @@ final class Permissions: ObservableObject {
     @Published var message: String?
 
     func refresh() {
-        accessibility = AXIsProcessTrusted()
-        screenRecording = CGPreflightScreenCaptureAccess()
-        loginEnabled = SMAppService.mainApp.status == .enabled
+        let trusted = AXIsProcessTrusted()
+        let recording = CGPreflightScreenCaptureAccess()
+        let login = SMAppService.mainApp.status == .enabled
+        if accessibility != trusted { accessibility = trusted }
+        if screenRecording != recording { screenRecording = recording }
+        if loginEnabled != login { loginEnabled = login }
     }
 
     func requestAccessibility() {

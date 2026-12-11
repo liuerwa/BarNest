@@ -21,6 +21,8 @@ struct CoreChecks {
         try check(!ItemClassifier.isCandidate(layer: 25, frame: rect(-9_000, 10_000)), "separator windows are excluded")
         try check(!ItemClassifier.isCandidate(layer: 0, frame: rect(100)), "application windows are excluded")
         try check(ItemClassifier.isCandidate(layer: 25, frame: rect(100)), "real status window is included")
+        try check(!ItemClassifier.isLayoutTarget(.zero) && !ItemClassifier.isLayoutTarget(CGRect(x: 116, y: 10, width: 14, height: 13)), "new scene placeholders and glyph windows cannot become drag targets")
+        try check(ItemClassifier.isLayoutTarget(CGRect(x: -4800, y: -1080, width: 5016, height: 30)), "settled collapsed dividers remain valid targets off screen")
         try check(CGWindowID(exactly: -1) == nil, "unallocated status window IDs cannot overflow")
 
         func hosted(_ title: String = "", _ ax: String = "", _ id: String = "") -> StatusItemLabel? {
@@ -124,6 +126,62 @@ struct CoreChecks {
 
         defaults.set(Data("invalid json".utf8), forKey: Preferences.key)
         try check(Preferences(defaults: defaults).value.mode == .panel, "damaged preferences recover to defaults")
+
+        var previousVersion = StoredPreferences()
+        previousVersion.hasCompletedSetup = true
+        previousVersion.groups = ["kept": .alwaysHidden]
+        defaults.set(try JSONEncoder().encode(previousVersion), forKey: Preferences.key)
+        let upgraded = Preferences(defaults: defaults)
+        try check(upgraded.value.hasReviewedInitialLayout && upgraded.value.groups["kept"] == .alwaysHidden, "upgrade preserves accepted existing layouts without expanding dividers")
+        try check(!StoredPreferences().hasReviewedInitialLayout && StoredPreferences().collectsNewItems, "fresh install waits for review and offers automatic collection")
+        func plannedItem(_ id: String, _ bundle: String, movable: Bool = true) -> MenuBarItem {
+            MenuBarItem(id: id, windowID: CGWindowID(abs(id.hashValue % 100000) + 1), ownerPID: 1, ownerBundleID: bundle, title: "", name: id, frame: .zero, isOnScreen: true, isMovable: movable, fallbackIcon: nil)
+        }
+        let planningItems = [plannedItem("wifi", "com.apple.controlcenter"), plannedItem("chat", "local.chat"), plannedItem("unknown", "pid.99"), plannedItem("privacy", "com.apple.controlcenter", movable: false)]
+        let plan = LayoutPlanning.recommendations(for: planningItems, saved: [:])
+        try check(plan["wifi"] == .visible && plan["chat"] == .hidden && plan["unknown"] == .visible && !plan.values.contains(.alwaysHidden), "recommendations keep system and unknown items visible without permanently hiding apps")
+        let kept = LayoutPlanning.recommendations(for: planningItems, saved: ["chat": .visible, "privacy": .hidden])
+        try check(kept["chat"] == .visible && kept["privacy"] == .visible, "recommendations preserve explicit choices while protecting system indicators")
+        try check(LayoutPlanning.recommendations(for: planningItems, saved: ["chat": .alwaysHidden], overrides: ["chat": .visible])["chat"] == .visible, "draft changes take precedence without mutating saved groups")
+        var collection = NewItemCollection()
+        let time = Date(timeIntervalSince1970: 100)
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time).isEmpty, "new icons require an initial stable observation")
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time.addingTimeInterval(1)).isEmpty, "transient icons are not collected immediately")
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time.addingTimeInterval(2.5)).map(\.id) == ["chat"], "only stable unassigned third-party icons are automatically collected")
+        collection.attempted(["chat"], now: time.addingTimeInterval(2.5))
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time.addingTimeInterval(5)).isEmpty, "failed automatic moves have a bounded retry cooldown")
+        try check(collection.candidates(planningItems, saved: ["chat": .visible], enabled: true, now: time.addingTimeInterval(40)).isEmpty, "automatic collection never overrides an explicit visible choice")
+        _ = collection.candidates(planningItems, saved: [:], enabled: false, now: time.addingTimeInterval(41))
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time.addingTimeInterval(42)).isEmpty, "re-enabling auto collection starts a fresh stabilization window")
+        _ = collection.candidates([], saved: [:], enabled: true, now: time.addingTimeInterval(43))
+        try check(collection.candidates(planningItems, saved: [:], enabled: true, now: time.addingTimeInterval(50)).isEmpty, "disappearing and reappearing icons must stabilize again")
+
+        var identities = StatusItemIdentityCatalog()
+        let firstID = identities.id(window: 10, pid: 1, base: "local.app|anonymous")
+        let secondID = identities.id(window: 20, pid: 1, base: "local.app|anonymous")
+        try check(identities.id(window: 20, pid: 1, base: "local.app|anonymous") == secondID && identities.id(window: 10, pid: 1, base: "local.app|anonymous") == firstID, "anonymous icons retain identity when physical order changes")
+        identities.retain([20])
+        try check(identities.id(window: 30, pid: 1, base: "local.app|anonymous") == firstID && identities.id(window: 20, pid: 1, base: "local.app|anonymous") == secondID, "new icons cannot change a surviving icon identity")
+        try check(planningItems.hasSamePresentation(as: planningItems), "identical scans can reuse the existing SwiftUI snapshot")
+        var changedItem = planningItems[1]
+        changedItem.previousID = "changed"
+        try check(!planningItems.hasSamePresentation(as: [planningItems[0], changedItem] + Array(planningItems.dropFirst(2))), "identity migrations are still published to the UI")
+        let realEvent = CGEvent(source: nil)!
+        try check(!MenuBarEvents.isOwn(realEvent) && !MenuBarEvents.isOwn(nil), "real input remains an outside-click candidate")
+        realEvent.setIntegerValueField(.eventSourceUserData, value: MenuBarEvents.newTag())
+        try check(MenuBarEvents.isOwn(realEvent), "synthetic menu-bar events are recognized without blocking real input")
+
+        try check(StatusItemIdentityCatalog.base(bundle: "local.fixture", title: "Fixture.0", axIdentifier: "slot0") == StatusItemIdentityCatalog.base(bundle: "local.fixture", title: "local.fixture", axIdentifier: nil), "scene-specific titles cannot change a third-party icon's identity base")
+        var replicas = StatusItemIdentityCatalog()
+        let primaryID = replicas.id(window: 10, pid: 5, base: "local.replica|item", sceneY: 0)
+        let secondaryID = replicas.id(window: 11, pid: 5, base: "local.replica|item", sceneY: -1080)
+        try check(primaryID == secondaryID, "mirrored displays retain the same logical icon identity")
+        try check(replicas.id(window: 12, pid: 5, base: "local.replica|item", sceneY: 0) != primaryID, "separate anonymous icons on one display remain distinct")
+        let large = (0..<1000).map { plannedItem("app-\($0)", "local.app.\($0)") }
+        let started = Date()
+        let largePlan = LayoutPlanning.recommendations(for: large, saved: [:])
+        try check(largePlan.count == 1000 && largePlan.values.allSatisfy { $0 == .hidden }, "recommendation planning handles 1000 distinct icons")
+        print(String(format: "1000-icon planning: %.2f ms", Date().timeIntervalSince(started) * 1000))
 
         print("\(passed) core checks passed.")
     }

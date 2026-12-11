@@ -41,7 +41,46 @@ struct MenuBarItem: Identifiable {
     var previousID: String? = nil
 }
 
+// Avoid rebuilding every SwiftUI row when a periodic scan found no changes.
+extension Array where Element == MenuBarItem {
+    func hasSamePresentation(as other: [MenuBarItem]) -> Bool {
+        count == other.count && zip(self, other).allSatisfy { a, b in
+            a.id == b.id && a.windowID == b.windowID && a.ownerPID == b.ownerPID &&
+            a.ownerBundleID == b.ownerBundleID && a.name == b.name && a.title == b.title &&
+            a.frame == b.frame && a.isOnScreen == b.isOnScreen && a.isMovable == b.isMovable &&
+            a.sourcePID == b.sourcePID && a.previousID == b.previousID &&
+            (a.fallbackIcon == nil) == (b.fallbackIcon == nil) &&
+            ((a.accessibilityElement == nil && b.accessibilityElement == nil) ||
+             (a.accessibilityElement != nil && b.accessibilityElement != nil && CFEqual(a.accessibilityElement!, b.accessibilityElement!)))
+        }
+    }
+}
+
+/// Anonymous icons from the same app keep their identities when reordered.
+struct StatusItemIdentityCatalog {
+    private struct Key: Hashable { let window: CGWindowID; let pid: pid_t; let base: String; let sceneY: Int }
+    private var ids: [Key: Int] = [:]
+    static func base(bundle: String, title: String, axIdentifier: String?) -> String {
+        // Scene-hosted third-party icons expose their autosave name on one
+        // display and only the source bundle on another. Track source slots.
+        let label = bundle.hasPrefix("com.apple.") ? (title.isEmpty ? (axIdentifier ?? title) : title) : "status-item"
+        return "\(bundle)|\(label)"
+    }
+    mutating func retain(_ windows: Set<CGWindowID>) { ids = ids.filter { windows.contains($0.key.window) } }
+    mutating func id(window: CGWindowID, pid: pid_t, base: String, sceneY: Int = 0) -> String {
+        let key = Key(window: window, pid: pid, base: base, sceneY: sceneY)
+        if let ordinal = ids[key] { return "\(base)|\(ordinal)" }
+        let used = Set(ids.filter { $0.key.base == base && $0.key.sceneY == sceneY }.map(\.value))
+        let ordinal = (0...).first { !used.contains($0) }!
+        ids[key] = ordinal
+        return "\(base)|\(ordinal)"
+    }
+}
+
 enum ItemClassifier {
+    static func isLayoutTarget(_ frame: CGRect) -> Bool {
+        frame.width >= 20 && frame.height >= 16 && frame.height <= 80
+    }
     static func group(item: CGRect, hiddenBoundary: CGRect?, alwaysBoundary: CGRect?) -> ItemGroup {
         guard let hiddenBoundary else { return .visible }
         if item.midX >= hiddenBoundary.maxX { return .visible }
@@ -90,6 +129,10 @@ struct StatusItemLabel {
 final class MenuBarScanner {
     private let accessibility = AccessibilityCatalog()
     private var stateCatalog = StateWindowCatalog()
+    private var identityCatalog = StatusItemIdentityCatalog()
+    private struct Source { let ownerPID: pid_t; let title: String; let app: NSRunningApplication }
+    private var knownSources: [CGWindowID: Source] = [:]
+    private var lastNativeIDs: Set<CGWindowID> = []
     private var statePositions: [StateMetric: CGFloat] = [:]
     private var lastStateRead = Date.distantPast
 
@@ -106,9 +149,7 @@ final class MenuBarScanner {
         accessibility.entries.map { ["app": $0.app.bundleIdentifier ?? "", "title": $0.title, "identifier": $0.identifier, "frame": NSStringFromRect($0.frame)] }
     }
     func scan(excluding excluded: Set<CGWindowID> = [], menuBarY: CGFloat? = nil) -> [MenuBarItem] {
-        accessibility.update()
         let list = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
-        var occurrences: [String: Int] = [:]
         let nativeIDs = WindowServer.menuBarWindowIDs()
         // The same item can have a hosted window per display on recent macOS.
         let candidates = list.compactMap { info -> (CGWindowID, pid_t, CGRect, String, Bool)? in
@@ -124,6 +165,10 @@ final class MenuBarScanner {
             return (wid, pid, frame, info[kCGWindowName as String] as? String ?? "", info[kCGWindowIsOnscreen as String] as? Bool ?? false)
         }.sorted { $0.2.minX == $1.2.minX ? $0.0 < $1.0 : $0.2.minX < $1.2.minX }
 
+        let candidateIDs = Set(candidates.map { $0.0 })
+        if !lastNativeIDs.isEmpty && !candidateIDs.isSubset(of: lastNativeIDs) { accessibility.invalidate() }
+        lastNativeIDs = candidateIDs
+        accessibility.update()
         let stateWindows = candidates.compactMap { id, _, frame, title, _ -> StateWindowCatalog.Window? in
             guard title == StateMetric.bundle || StateMetric.named(title) != nil else { return nil }
             return .init(id: id, title: title, frame: frame)
@@ -133,6 +178,9 @@ final class MenuBarScanner {
         let metrics = stateCatalog.resolve(stateWindows, sourcePID: stateApp?.processIdentifier, displays: screens,
                                            positions: preferredStatePositions())
         unidentifiedCount = 0
+        let liveIDs = Set(candidates.map { $0.0 })
+        identityCatalog.retain(liveIDs)
+        knownSources = knownSources.filter { liveIDs.contains($0.key) && !$0.value.app.isTerminated }
         return candidates.compactMap { wid, pid, frame, title, onScreen in
             if let menuBarY, abs(frame.minY - menuBarY) > 4 { return nil }
             let owner = NSRunningApplication(processIdentifier: pid)
@@ -142,7 +190,11 @@ final class MenuBarScanner {
                 titleApp == nil || entry.app.processIdentifier == titleApp?.processIdentifier ? entry : nil
             }
             let metric = metrics[wid]
-            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? accessible?.app ?? owner
+            let known = knownSources[wid].flatMap { $0.ownerPID == pid && $0.title == title ? $0.app : nil }
+            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? accessible?.app ?? known ?? owner
+            if let app, app.bundleIdentifier != StatusItemLabel.host {
+                knownSources[wid] = Source(ownerPID: pid, title: title, app: app)
+            }
             let bundle = app?.bundleIdentifier ?? "pid.\(pid)"
             guard bundle != Bundle.main.bundleIdentifier, !title.hasPrefix("BarNest.") else { return nil }
             guard let label = StatusItemLabel.resolve(bundle: bundle, appName: app?.localizedName, windowTitle: title,
@@ -150,12 +202,15 @@ final class MenuBarScanner {
                 unidentifiedCount += 1
                 return nil
             }
-            let identityTitle = accessible.flatMap { $0.identifier.isEmpty ? nil : $0.identifier } ?? title
-            let base = "\(bundle)|\(identityTitle)"
-            let ordinal = occurrences[base, default: 0]
-            occurrences[base] = ordinal + 1
-            let oldID = "\(base)|\(ordinal)"
-            let id = metric.map { "\(StateMetric.bundle)|\($0.identifier)|0" } ?? oldID
+            // Scene-specific metadata must not change the logical source slot.
+            // Keep the former ID available for migration of saved choices.
+            let axIdentifier = accessible.flatMap { $0.identifier.isEmpty ? nil : $0.identifier }
+            let base = StatusItemIdentityCatalog.base(bundle: bundle, title: title, axIdentifier: axIdentifier)
+            let sceneY = Int(frame.minY.rounded())
+            let nativeID = identityCatalog.id(window: wid, pid: pid, base: base, sceneY: sceneY)
+            let legacyBase = "\(bundle)|\(axIdentifier ?? title)"
+            let oldID = legacyBase == base ? nativeID : identityCatalog.id(window: wid, pid: pid, base: legacyBase, sceneY: sceneY)
+            let id = metric.map { "\(StateMetric.bundle)|\($0.identifier)|0" } ?? nativeID
             let name = metric.map { "State · \($0.label)" } ?? (bundle == StateMetric.bundle ? "State · 待识别监控项" : label.name)
             return MenuBarItem(id: id, windowID: wid, ownerPID: pid,
                                ownerBundleID: bundle, title: title, name: name, frame: frame,

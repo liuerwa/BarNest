@@ -76,12 +76,17 @@ final class PanelController {
     private func installMonitors() {
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.outsideClick() }
+        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard !MenuBarEvents.isOwn(event.cgEvent) else { return }
+            Task { @MainActor in
+                guard self?.model?.ignoresLayoutClicks != true else { return }
+                self?.outsideClick()
+            }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard !MenuBarEvents.isOwn(event.cgEvent) else { return event }
             if event.type == .keyDown && event.keyCode == 53 { self?.close(); return nil }
-            if event.type != .keyDown { self?.outsideClick() }
+            if event.type != .keyDown, self?.model?.ignoresLayoutClicks != true { self?.outsideClick() }
             return event
         }
     }

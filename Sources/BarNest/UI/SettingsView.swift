@@ -114,6 +114,9 @@ struct SettingsView: View {
                                     .buttonStyle(.plain).foregroundStyle(.secondary)
                             }.padding(13).background(Color.nestAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                         }
+                        if model.needsInitialLayoutReview && model.selection == .general {
+                            InitialLayoutReview(model: model)
+                        }
                         Group {
                             switch model.selection {
                             case .general: GeneralSettings(model: model)
@@ -125,17 +128,17 @@ struct SettingsView: View {
                         }
                     }.padding(28)
                 }
-                if model.selection == .layout && model.canEditLayout {
+                if model.selection == .layout && model.isEnabled {
                     HStack {
                         Text("拖到分组").foregroundStyle(.secondary)
                         ForEach(ItemGroup.allCases) { group in
                             GroupDropTarget(model: model, group: group)
                         }
-                    }.font(.system(size: 12)).padding(.vertical, 6)
+                    }.font(.system(size: 12)).padding(.vertical, 6).disabled(!model.canEditLayout)
                 }
                 Divider()
                 HStack {
-                    Text(model.busy ? "正在调整图标…" : "\(model.items.count) 个图标 · 设置自动保存")
+                    Text(model.busy ? (model.layoutProgress ?? "正在调整图标…") : "\(model.items.count) 个图标 · 设置自动保存")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
                     if model.busy { ProgressView().controlSize(.small) }
@@ -242,6 +245,11 @@ private struct GeneralSettings: View {
 private struct LayoutSettings: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
+    @State private var selected: Set<String> = []
+    private var matching: [MenuBarItem] {
+        model.items.filter { search.isEmpty || model.name(of: $0).localizedCaseInsensitiveContains(search) }
+    }
+    private var selectable: Set<String> { Set(matching.filter(\.isMovable).map(\.id)) }
     var body: some View {
         VStack(spacing: 16) {
             NestCard(title: "安排你的菜单栏", subtitle: "拖动图标左侧的手柄可排序，拖到窗口底部的分组可收纳。也可用每行右侧的分组菜单。") {
@@ -270,14 +278,27 @@ private struct LayoutSettings: View {
                     Text("正在定位菜单栏分界线。若持续无法拖动，请暂停收纳后重新启用。")
                 }
             }
-            NestCard(title: "默认分组", subtitle: "首次启用后，系统图标常驻菜单栏，第三方图标收纳到小栏。") {
-                Text("收纳图标可以通过浮窗或展开菜单栏访问。始终隐藏的图标可在此页改回其他分组。")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                Button("为未分组图标应用默认规则") { model.scheduleDefaultLayout() }
-                    .disabled(!model.canEditLayout || !model.permissions.screenRecording)
+            InitialLayoutReview(model: model)
+            NestCard(title: "新图标") {
+                Toggle("新出现的第三方图标自动收纳", isOn: Binding(get: { model.preferences.value.collectsNewItems }, set: { model.preferences.value.autoCollectNewItems = $0 }))
+                    .font(.system(size: 12))
+                Text("完成首次整理后生效。保留你手动设置过的分组；新图标稳定出现后再收纳，菜单使用期间暂缓调整。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            TextField("搜索应用或图标名称", text: $search)
-                .textFieldStyle(.roundedBorder)
+            TextField("搜索应用或图标名称", text: $search).textFieldStyle(.roundedBorder)
+            HStack {
+                Button(selectable.isSubset(of: selected) && !selectable.isEmpty ? "取消全选" : "全选筛选结果") {
+                    if selectable.isSubset(of: selected) { selected.subtract(selectable) } else { selected.formUnion(selectable) }
+                }.disabled(model.busy || selectable.isEmpty)
+                Text("已选 \(selected.count) 个").foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                Menu("批量移动到") {
+                    ForEach(ItemGroup.allCases) { group in
+                        Button(group.title) { Task { await model.changeGroups(Array(selected), to: group) } }
+                    }
+                }.disabled(!model.canEditLayout || selected.isEmpty)
+                Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || model.busy)
+            }.font(.system(size: 11))
             ForEach(ItemGroup.allCases) { group in
                 let groupItems = model.items(in: group).filter { search.isEmpty || model.name(of: $0).localizedCaseInsensitiveContains(search) }
                 NestCard(title: "") {
@@ -291,9 +312,9 @@ private struct LayoutSettings: View {
                         Text(group == .alwaysHidden ? "不需要出现在浮窗里的图标，放在这里。" : "把图标拖到这里，或在图标右侧选择分组。")
                             .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     } else {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(Array(groupItems.enumerated()), id: \.element.id) { index, item in
-                                LayoutRow(model: model, item: item, neighbors: groupItems, index: index)
+                                LayoutRow(model: model, item: item, neighbors: groupItems, index: index, selected: $selected)
                                 if index != groupItems.count - 1 { Divider().padding(.leading, 36) }
                             }
                         }
@@ -304,13 +325,14 @@ private struct LayoutSettings: View {
                 }
             }
             HStack {
-                Button("重新应用已保存的布局") { Task { await model.applySavedLayout() } }
+                Button("重新应用已保存的布局") { Task { await model.applySavedLayout(reorder: true) } }
                     .disabled(!model.isEnabled || !model.permissions.accessibility || model.busy)
                 Spacer()
                 Button("全部恢复显示") { model.recoverAll() }.disabled(model.busy)
             }.font(.system(size: 11))
         }
         .onDisappear { model.setEditing(false) }
+        .onChange(of: model.items.map(\.id)) { _, ids in selected.formIntersection(Set(ids)) }
     }
 }
 
@@ -334,8 +356,12 @@ private struct LayoutRow: View {
     let item: MenuBarItem
     let neighbors: [MenuBarItem]
     let index: Int
+    @Binding var selected: Set<String>
     var body: some View {
         HStack(spacing: 10) {
+            Toggle("选择 \(model.name(of: item))", isOn: Binding(get: { selected.contains(item.id) }, set: { checked in
+                if checked { selected.insert(item.id) } else { selected.remove(item.id) }
+            })).labelsHidden().toggleStyle(.checkbox).disabled(!item.isMovable || model.busy)
             if item.isMovable && model.canEditLayout {
                 HStack(spacing: 5) {
                     Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)

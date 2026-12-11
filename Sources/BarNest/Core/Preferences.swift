@@ -51,7 +51,7 @@ enum EntryIcon: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct StoredPreferences: Codable {
+struct StoredPreferences: Codable, Equatable {
     var mode: DisplayMode = .panel
     var icon: EntryIcon = .tray
     var collapseDelay: Double = 10
@@ -73,6 +73,10 @@ struct StoredPreferences: Codable {
     // Optional keeps pre-1.0.2 JSON compatible; an absent value means off.
     var captureMenuBarImages: Bool?
     var capturesMenuBarImages: Bool { captureMenuBarImages == true }
+    var initialLayoutReviewed: Bool?
+    var autoCollectNewItems: Bool?
+    var hasReviewedInitialLayout: Bool { initialLayoutReviewed == true }
+    var collectsNewItems: Bool { autoCollectNewItems ?? true }
 }
 
 @MainActor
@@ -90,7 +94,14 @@ final class Preferences: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key),
-           let stored = try? JSONDecoder().decode(StoredPreferences.self, from: data) {
+           var stored = try? JSONDecoder().decode(StoredPreferences.self, from: data) {
+            // Existing users already have a layout. Keep it collapsed during
+            // upgrade; the recommendation card remains available on demand.
+            if stored.initialLayoutReviewed == nil && stored.hasCompletedSetup {
+                stored.initialLayoutReviewed = true
+                stored.firstLayoutPending = false
+                if let migrated = try? JSONEncoder().encode(stored) { defaults.set(migrated, forKey: Self.key) }
+            }
             value = stored
         } else {
             value = StoredPreferences()
