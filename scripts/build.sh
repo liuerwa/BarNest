@@ -38,9 +38,6 @@ if [[ ! -f "$TASK_ROOT/.build/AppIcon.icns" || scripts/make-icon.swift -nt "$TAS
 fi
 cp "$TASK_ROOT/.build/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp Resources/UpdatePublicKey LICENSE THIRD_PARTY_NOTICES.md "$APP_DIR/Contents/Resources/"
-# Reuse a local signing identity so privacy grants survive rebuilds. An ad-hoc
-# signature is sufficient to run, but macOS may request permission again.
-SIGN_IDENTITY="${BARNEST_SIGN_IDENTITY:--}"
-codesign --force --sign "$SIGN_IDENTITY" --identifier local.barnest.mac "$APP_DIR"
+./scripts/sign-app.py "$APP_DIR" "$BUILD_CONFIG"
 codesign --verify --deep --strict "$APP_DIR"
 print "Built: $APP_DIR"

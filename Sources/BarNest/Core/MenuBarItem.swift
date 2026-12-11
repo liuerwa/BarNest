@@ -13,6 +13,20 @@ struct MenuBarItem: Identifiable {
     let isOnScreen: Bool
     let isMovable: Bool
     let fallbackIcon: NSImage?
+    var fallbackSymbol: String {
+        let label = name.lowercased()
+        if label.contains("wi-fi") || label.contains("wifi") { return "wifi" }
+        if label.contains("电池") { return "battery.100percent" }
+        if label.contains("蓝牙") { return "antenna.radiowaves.left.and.right" }
+        if label.contains("时钟") { return "clock" }
+        if label.contains("控制中心") { return "switch.2" }
+        if label.contains("音量") || label.contains("声音") { return "speaker.wave.2" }
+        if label.contains("屏幕录制") { return "record.circle" }
+        if label.contains("输入") { return "keyboard" }
+        if label.contains("专注") { return "moon" }
+        if label.contains("显示器") { return "display" }
+        return "menubar.rectangle"
+    }
     var movementRestriction: String? {
         guard !isMovable else { return nil }
         return name == "屏幕录制与隐私指示器" ? "macOS 隐私指示器，由系统管理，不能通过小栏隐藏。" : "这个系统图标不支持移动。"

@@ -3,7 +3,7 @@ import Foundation
 
 @main
 struct CoreChecks {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         var passed = 0
         func check(_ condition: @autoclosure () -> Bool, _ name: String) throws {
             if !condition() { throw CheckFailure(name: name) }
@@ -70,6 +70,58 @@ struct CoreChecks {
         try check(reloaded.value.order == ["c", "d", "a", "b"], "dragging updates stored layout without losing apps")
         reloaded.value.order = ["c", "c", "a"]
         try check(reloaded.ordered(["a", "b", "c"], id: { $0 }) == ["c", "a", "b"], "duplicate stored IDs are tolerated")
+        try check(!prefs.value.capturesMenuBarImages, "image capture defaults off even with permission")
+        prefs.value.captureMenuBarImages = true
+        try check(Preferences(defaults: defaults).value.capturesMenuBarImages, "image capture opt-in persists")
+        var oldJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(prefs.value)) as! [String: Any]
+        oldJSON.removeValue(forKey: "captureMenuBarImages")
+        defaults.set(try JSONSerialization.data(withJSONObject: oldJSON), forKey: Preferences.key)
+        let migrated = Preferences(defaults: defaults)
+        try check(!migrated.value.capturesMenuBarImages && migrated.value.groups["app-a"] == .alwaysHidden && migrated.value.aliases["app-a"] == "自定义名称", "old preferences migrate capture off without losing layout")
+
+        let iconItem = MenuBarItem(id: "fixture", windowID: 123, ownerPID: 1, ownerBundleID: "local.fixture", title: "", name: "Fixture", frame: CGRect(x: 0, y: 0, width: 20, height: 20), isOnScreen: true, isMovable: true, fallbackIcon: nil)
+        let sampleImage = NSImage(size: NSSize(width: 20, height: 20))
+        var permissionChecks = 0
+        var snapshots = 0
+        let capture = IconCapture(hasPermission: { permissionChecks += 1; return true }, snapshot: { items, _ in
+            snapshots += 1
+            return [items[0].id: sampleImage]
+        })
+        await capture.update([iconItem])
+        try check(permissionChecks == 0 && snapshots == 0 && capture.images.isEmpty, "disabled capture never checks permission or calls capture backend")
+        capture.setEnabled(true)
+        await capture.update([iconItem])
+        await capture.update([iconItem])
+        try check(snapshots == 1 && capture.images[iconItem.id] != nil, "opted-in capture caches successful windows")
+        capture.setEnabled(false)
+        await capture.update([iconItem])
+        try check(capture.images.isEmpty && snapshots == 1, "disabling capture clears images and stops subsequent snapshots")
+        var deniedSnapshots = 0
+        let denied = IconCapture(hasPermission: { false }, snapshot: { _, _ in deniedSnapshots += 1; return [:] })
+        denied.setEnabled(true)
+        await denied.update([iconItem])
+        try check(deniedSnapshots == 0, "capture opt-in cannot bypass system permission")
+
+        var completion: CheckedContinuation<[String: NSImage], Never>?
+        var stillCurrent: (() -> Bool)?
+        let suspended = IconCapture(hasPermission: { true }, snapshot: { _, isCurrent in
+            stillCurrent = isCurrent
+            return await withCheckedContinuation { completion = $0 }
+        })
+        suspended.setEnabled(true)
+        let inFlight = Task { await suspended.update([iconItem]) }
+        for _ in 0..<1000 {
+            if completion != nil { break }
+            await Task.yield()
+        }
+        try check(completion != nil && stillCurrent?() == true, "capture backend can suspend with a valid generation")
+        suspended.setEnabled(false)
+        suspended.setEnabled(true)
+        try check(stillCurrent?() == false, "disabling invalidates in-flight requests even after re-enabling")
+        completion?.resume(returning: [iconItem.id: sampleImage])
+        await inFlight.value
+        try check(suspended.images.isEmpty, "stale asynchronous results cannot restore cleared images")
+
         defaults.set(Data("invalid json".utf8), forKey: Preferences.key)
         try check(Preferences(defaults: defaults).value.mode == .panel, "damaged preferences recover to defaults")
 

@@ -378,12 +378,12 @@ struct ItemIcon: View {
     var size: CGFloat
     var body: some View {
         Group {
-            if let image = model.capture.images[item.id] {
+            if model.preferences.value.capturesMenuBarImages, let image = model.capture.images[item.id] {
                 Image(nsImage: image).resizable().scaledToFit()
             } else if let image = item.fallbackIcon {
                 Image(nsImage: image).resizable().scaledToFit()
             } else {
-                Image(systemName: "menubar.rectangle").resizable().scaledToFit().padding(3).foregroundStyle(.secondary)
+                Image(systemName: item.fallbackSymbol).resizable().scaledToFit().padding(3).foregroundStyle(.secondary)
             }
         }.frame(width: size, height: size)
     }
@@ -454,10 +454,16 @@ private struct PermissionSettings: View {
                     model.permissions.requestAccessibility()
                 }
                 Divider()
-                permissionRow("屏幕录制", detail: "识别菜单栏窗口及分界线，按需截取单个菜单栏图标。截图仅缓存在内存。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
+                permissionRow("屏幕录制", detail: "供系统开放菜单栏窗口的识别信息；授予权限不会自动开启图像捕捉。", symbol: "rectangle.dashed.badge.record", granted: model.permissions.screenRecording) {
                     model.permissions.requestScreenRecording()
                 }
-                Text("显示真实图标时会使用屏幕捕捉 API，macOS 可能显示紫色捕捉指示器。小栏不采集麦克风或系统声音，也不保存录屏文件。系统隐私指示器不能通过小栏隐藏。")
+                Toggle("捕捉菜单栏真实图像", isOn: Binding(get: { model.preferences.value.capturesMenuBarImages }, set: { model.preferences.value.captureMenuBarImages = $0 }))
+                    .font(.system(size: 12))
+                Text(model.preferences.value.capturesMenuBarImages
+                     ? "已开启：仅在浮窗或布局页按需捕捉图标。macOS 可能显示紫色屏幕捕捉提示。关闭后立即停止后续捕捉，并清除图像缓存。"
+                     : "已关闭（默认）：使用应用图标、系统符号和名称，不截取屏幕图像。仍可收纳、移动和打开图标；动态读数请点击打开原应用查看。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("系统可能短暂保留最近捕捉的提示。小栏不采集麦克风或系统声音，也不保存录屏文件。系统隐私指示器由 macOS 管理。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack {
                     Button("重新检查权限") { model.rescanLayout() }

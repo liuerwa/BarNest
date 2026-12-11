@@ -74,8 +74,23 @@ enum ReleaseChannel {
             guard let bundle = Bundle(url: app), bundle.bundleIdentifier == current.bundleIdentifier,
                   bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version else { throw UpdateError("下载的应用与目标版本不匹配。") }
             _ = try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], failure: "应用签名校验失败。")
+            try verifySigningIdentity(of: app, current: current)
             return app
         } catch { try? files.removeItem(at: directory); throw error }
+    }
+
+    static func verifySigningIdentity(of app: URL, current: Bundle) throws {
+        let data = try run("/usr/bin/codesign", ["--display", "-r-", current.bundleURL.path], failure: "无法读取当前应用的签名身份。")
+        let prefix = "designated => "
+        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // codesign prefixes an implicit ad-hoc requirement with "# ". Old
+        // installations authenticate this one-time migration via the ZIP key.
+        if text.hasPrefix("# designated => cdhash ") { return }
+        guard text.hasPrefix(prefix) else {
+            throw UpdateError("当前应用缺少可验证的签名身份。")
+        }
+        let requirement = String(text.dropFirst(prefix.count))
+        _ = try run("/usr/bin/codesign", ["--verify", "--strict", "--test-requirement", "=" + requirement, app.path], failure: "新版应用的签名身份发生变化，已停止更新，以免丢失系统授权。")
     }
 
     static func verifyArchive(_ archive: URL, keyBundle: Bundle) throws {

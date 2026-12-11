@@ -41,6 +41,7 @@ final class AppModel: NSObject, ObservableObject {
     init(preferences: Preferences? = nil) {
         self.preferences = preferences ?? Preferences()
         super.init()
+        capture.setEnabled(self.preferences.value.capturesMenuBarImages)
     }
 
     var unidentifiedCount: Int { scanner.unidentifiedCount }
@@ -69,7 +70,8 @@ final class AppModel: NSObject, ObservableObject {
         createEntry()
         shortcut.onPress = { [weak self] in self?.toggle() }
         configureShortcut()
-        preferences.$value.dropFirst().sink { [weak self] _ in
+        preferences.$value.dropFirst().sink { [weak self] value in
+            self?.capture.setEnabled(value.capturesMenuBarImages)
             DispatchQueue.main.async { self?.preferencesChanged() }
         }.store(in: &subscriptions)
         // Propagate child state to the main SwiftUI tree.
@@ -228,8 +230,10 @@ final class AppModel: NSObject, ObservableObject {
             else {
                 refresh()
                 panel?.show(anchor: entryAnchor)
-                capture.invalidate()
-                Task { await capture.update(panelItems) }
+                if preferences.value.capturesMenuBarImages {
+                    capture.invalidate()
+                    Task { await capture.update(panelItems) }
+                }
             }
         } else {
             isExpanded.toggle()
@@ -399,6 +403,7 @@ final class AppModel: NSObject, ObservableObject {
         if preferences.value.firstLayoutPending == true { scheduleDefaultLayout() }
         menuActivity.prune()
         for pid in Set(items.map { $0.sourcePID ?? $0.ownerPID }) { menuActivity.watch(pid) }
+        guard preferences.value.capturesMenuBarImages else { return }
         if panel?.isVisible == true {
             Task { await capture.update(panelItems) }
         } else if settingsWindow?.isVisible == true && selection == .layout {

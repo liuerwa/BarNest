@@ -70,6 +70,9 @@ struct StoredPreferences: Codable {
     var aliases: [String: String] = [:]
     var hasCompletedSetup: Bool = false
     var firstLayoutPending: Bool?
+    // Optional keeps pre-1.0.2 JSON compatible; an absent value means off.
+    var captureMenuBarImages: Bool?
+    var capturesMenuBarImages: Bool { captureMenuBarImages == true }
 }
 
 @MainActor
