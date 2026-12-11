@@ -162,6 +162,15 @@ struct CoreChecks {
         try check(identities.id(window: 20, pid: 1, base: "local.app|anonymous") == secondID && identities.id(window: 10, pid: 1, base: "local.app|anonymous") == firstID, "anonymous icons retain identity when physical order changes")
         identities.retain([20])
         try check(identities.id(window: 30, pid: 1, base: "local.app|anonymous") == firstID && identities.id(window: 20, pid: 1, base: "local.app|anonymous") == secondID, "new icons cannot change a surviving icon identity")
+        var corrected = StatusItemIdentityCatalog()
+        _ = corrected.id(window: 100, pid: 5, base: "local.chat|status-item")
+        _ = corrected.id(window: 100, pid: 5, base: "local.other|status-item")
+        try check(corrected.id(window: 101, pid: 5, base: "local.chat|status-item") == "local.chat|status-item|0", "correcting a stale app label releases the other app's canonical slot")
+        var native = StatusItemIdentityCatalog()
+        var legacy = StatusItemIdentityCatalog()
+        let stable = native.id(window: 100, pid: 5, base: "local.chat|status-item")
+        _ = legacy.id(window: 100, pid: 5, base: "local.chat|old-title")
+        try check(native.id(window: 100, pid: 5, base: "local.chat|status-item") == stable, "legacy identity migration cannot displace the live native identity")
         try check(planningItems.hasSamePresentation(as: planningItems), "identical scans can reuse the existing SwiftUI snapshot")
         var changedItem = planningItems[1]
         changedItem.previousID = "changed"

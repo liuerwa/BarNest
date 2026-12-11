@@ -48,10 +48,11 @@ final class AppModel: NSObject, ObservableObject {
     private(set) var dividerResizeCount = 0
     @Published private(set) var layoutProgress: String?
 
-    init(preferences: Preferences? = nil) {
+    init(preferences: Preferences? = nil, initialItems: [MenuBarItem] = []) {
         let prefs = preferences ?? Preferences()
         self.preferences = prefs
         self.lastAppliedPreferences = prefs.value
+        self.items = initialItems
         super.init()
         capture.setEnabled(self.preferences.value.capturesMenuBarImages)
     }
@@ -528,13 +529,7 @@ final class AppModel: NSObject, ObservableObject {
         var failures: [String] = []
         defer {
             if !succeeded.isEmpty {
-                var next = preferences.value
-                next.groups.merge(succeeded) { _, new in new }
-                if finishReview && failures.isEmpty && !Task.isCancelled && isEnabled {
-                    next.initialLayoutReviewed = true
-                    next.firstLayoutPending = false
-                }
-                if next != preferences.value { preferences.value = next }
+                commitGroupChanges(succeeded, finishReview: finishReview && failures.isEmpty && !Task.isCancelled && isEnabled)
             }
             layoutProgress = nil
             layoutInputSettlesAt = Date().addingTimeInterval(0.2)
@@ -568,6 +563,16 @@ final class AppModel: NSObject, ObservableObject {
             if !items.hasSamePresentation(as: scanned) { items = scanned }
             transactionMenuBarY = y
         }
+        if !forceReorder {
+            for item in items {
+                guard let desired = assignments[item.id] else { continue }
+                let alreadyPlaced = item.isMovable
+                    ? MenuBarScanner.frame(of: item.windowID) != nil && physicalGroup(of: item) == desired
+                    : desired == .visible
+                if alreadyPlaced { succeeded[item.id] = desired }
+            }
+            if items.allSatisfy({ assignments[$0.id] == nil || succeeded[$0.id] != nil || !$0.isMovable }) { return failures }
+        }
         // A picker may be closing at the moment its action fires. Wait rather
         // than dragging through an open native menu or a held mouse button.
         for _ in 0..<20 {
@@ -578,7 +583,7 @@ final class AppModel: NSObject, ObservableObject {
         events.beginMovementBatch()
         defer { events.endMovementBatch() }
         let ordered = preferences.ordered(items, id: \.id)
-        let candidates = ItemGroup.allCases.flatMap { group in ordered.filter { assignments[$0.id] == group } }
+        let candidates = ItemGroup.allCases.flatMap { group in ordered.filter { assignments[$0.id] == group && succeeded[$0.id] == nil } }
         for (index, item) in candidates.enumerated() {
             guard !Task.isCancelled, isEnabled, !automatic || preferences.value.collectsNewItems else {
                 failures.append("操作已暂停"); break
@@ -603,13 +608,35 @@ final class AppModel: NSObject, ObservableObject {
                     try await Task.sleep(for: .milliseconds(150))
                 }
                 succeeded[item.id] = desired
-                returnTasks.removeValue(forKey: item.id)?.cancel()
-                returnLocations.removeValue(forKey: item.id)
-                temporaryIDs.remove(item.id)
             } catch { failures.append("\(name(of: item))（\(error.localizedDescription)）") }
         }
         return failures
     }
+    /// Save permanent choices and retire temporary return state together.
+    /// The panel is derived from these saved groups, never the reveal position.
+    func commitGroupChanges(_ changes: [String: ItemGroup], finishReview: Bool = false) {
+        guard !changes.isEmpty else { return }
+        var next = preferences.value
+        next.groups.merge(changes) { _, new in new }
+        if finishReview {
+            next.initialLayoutReviewed = true
+            next.firstLayoutPending = false
+        }
+        for id in changes.keys { clearTemporaryReveal(id) }
+        if next != preferences.value { preferences.value = next }
+    }
+
+    private func clearTemporaryReveal(_ id: String) {
+        returnTasks.removeValue(forKey: id)?.cancel()
+        returnLocations.removeValue(forKey: id)
+        temporaryIDs.remove(id)
+    }
+
+    func recordTemporaryReveal(_ id: String, returningTo window: CGWindowID, toLeft: Bool = true) {
+        returnLocations[id] = (window, toLeft)
+        temporaryIDs.insert(id)
+    }
+
     private func visibleTarget(excluding id: String) -> CGWindowID? {
         guard let entryID = boundary(for: .visible), let entryFrame = MenuBarScanner.frame(of: entryID) else { return nil }
         // On crowded bars the entry can be underneath application menus. Use
@@ -639,7 +666,7 @@ final class AppModel: NSObject, ObservableObject {
         defer { busy = false; refresh() }
         do {
             try await events.move(item, beside: target.windowID, toLeft: true)
-            preferences.value.groups[source] = group(of: target)
+            commitGroupChanges([source: group(of: target)])
             preferences.move(source, before: destination, allIDs: items.map(\.id))
         } catch { message = error.localizedDescription }
     }
@@ -679,7 +706,9 @@ final class AppModel: NSObject, ObservableObject {
         busy = true
         defer { busy = false; refresh() }
         do {
-            if !temporaryIDs.contains(item.id) {
+            let needsReveal = group(of: item) != .visible
+            if !needsReveal { clearTemporaryReveal(item.id) }
+            if needsReveal && !temporaryIDs.contains(item.id) {
                 guard let entryTarget = boundary(for: .visible), let fallback = boundary(for: group(of: item)) else { return }
                 // Use the right end of the real menu bar. Inserting at the
                 // entry's left edge can land under application menus or a notch.
@@ -687,16 +716,16 @@ final class AppModel: NSObject, ObservableObject {
                     .max(by: { $0.frame.maxX < $1.frame.maxX })
                 let target = safeAnchor?.windowID ?? entryTarget
                 let sameGroup = items.filter { group(of: $0) == group(of: item) && $0.frame.minX > item.frame.minX }
-                returnLocations[item.id] = (sameGroup.min(by: { $0.frame.minX < $1.frame.minX })?.windowID ?? fallback, true)
+                let returnTarget = sameGroup.min(by: { $0.frame.minX < $1.frame.minX })?.windowID ?? fallback
                 try await events.move(item, beside: target, toLeft: true)
-                temporaryIDs.insert(item.id)
+                recordTemporaryReveal(item.id, returningTo: returnTarget)
             }
             try await events.click(item, right: right)
-            if preferences.value.autoRehide { scheduleReturn(item.id) }
+            if needsReveal && preferences.value.autoRehide { scheduleReturn(item.id) }
         } catch { message = error.localizedDescription; showSettings() }
     }
 
-    private func scheduleReturn(_ id: String, retry: Int = 0) {
+    func scheduleReturn(_ id: String, retry: Int = 0) {
         returnTasks[id]?.cancel()
         let delay = retry == 0 ? max(1, preferences.value.temporaryRevealDelay) : 1
         returnTasks[id] = Task { [weak self] in
@@ -711,10 +740,9 @@ final class AppModel: NSObject, ObservableObject {
         for id in Array(temporaryIDs) { await returnItem(id) }
     }
     private func returnItem(_ id: String) async {
-        guard !busy else { return }
-        guard let item = items.first(where: { $0.id == id }) else {
-            temporaryIDs.remove(id); returnLocations.removeValue(forKey: id)
-            returnTasks.removeValue(forKey: id)?.cancel()
+        guard !busy, temporaryIDs.contains(id) else { return }
+        guard let item = items.first(where: { $0.id == id }), group(of: item) != .visible else {
+            clearTemporaryReveal(id)
             return
         }
         let location = returnLocations[id]
@@ -724,9 +752,7 @@ final class AppModel: NSObject, ObservableObject {
         defer { busy = false; refresh() }
         do {
             try await events.move(item, beside: target, toLeft: true)
-            temporaryIDs.remove(id)
-            returnLocations.removeValue(forKey: id)
-            returnTasks.removeValue(forKey: id)?.cancel()
+            clearTemporaryReveal(id)
         } catch { message = "临时图标归位失败：\(error.localizedDescription)" }
     }
 

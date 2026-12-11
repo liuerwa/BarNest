@@ -4,11 +4,14 @@ struct InitialLayoutReview: View {
     @ObservedObject var model: AppModel
     @State private var expanded = false
     @State private var draft: [String: ItemGroup] = [:]
-    private var plan: [String: ItemGroup] { model.recommendedGroups(overrides: draft) }
+    private var preview: Bool { model.needsInitialLayoutReview }
+    private var plan: [String: ItemGroup] {
+        preview ? model.recommendedGroups(overrides: draft) : Dictionary(model.items.map { ($0.id, model.group(of: $0)) }, uniquingKeysWith: { first, _ in first })
+    }
 
     var body: some View {
-        NestCard(title: model.needsInitialLayoutReview ? "首次整理菜单栏" : "分组建议",
-                 subtitle: "系统图标保留显示，第三方图标建议收纳；已保存的选择优先。预览不会移动图标。") {
+        NestCard(title: preview ? "首次整理菜单栏" : "当前分组",
+                 subtitle: preview ? "系统图标保留显示，第三方图标建议收纳。调整预览后，点击应用才会生效。" : "这里显示已生效的分组。修改后自动保存，并同步更新菜单栏和收纳浮窗。") {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(ItemGroup.allCases) { group in
                     let members = model.items.filter { plan[$0.id] == group }
@@ -36,9 +39,12 @@ struct InitialLayoutReview: View {
                             Text(model.name(of: item)).font(.system(size: 12)).lineLimit(1)
                             Spacer()
                             if item.isMovable {
-                                Picker("建议分组", selection: Binding(get: { plan[item.id] ?? .visible }, set: { draft[item.id] = $0 })) {
+                                Picker(preview ? "建议分组" : "图标分组", selection: Binding(get: { plan[item.id] ?? .visible }, set: { group in
+                                    if preview { draft[item.id] = group }
+                                    else { Task { await model.changeGroup(item, to: group) } }
+                                })) {
                                     ForEach(ItemGroup.allCases) { Text($0.title).tag($0) }
-                                }.labelsHidden().frame(width: 110).disabled(model.busy)
+                                }.labelsHidden().frame(width: 110).disabled(model.busy || (!preview && !model.canEditLayout))
                             } else {
                                 Label("系统固定", systemImage: "lock").font(.system(size: 10)).foregroundStyle(.secondary)
                             }
@@ -47,14 +53,16 @@ struct InitialLayoutReview: View {
                 }
             }
             HStack {
-                Button(expanded ? "收起预览" : "手动调整预览") { expanded.toggle() }.disabled(model.busy)
+                Button(expanded ? (preview ? "收起预览" : "收起分组") : (preview ? "手动调整预览" : "手动调整分组")) { expanded.toggle() }.disabled(model.busy)
                 if model.needsInitialLayoutReview {
                     Button("保留当前分组") { Task { await model.keepCurrentLayout() } }.disabled(!model.canApplyRecommendations)
                 }
                 Spacer(minLength: 0)
-                Button(model.isEnabled ? "一键应用推荐分组" : "启用并应用推荐分组") {
-                    Task { await model.applyRecommendedLayout(overrides: draft) }
-                }.buttonStyle(.borderedProminent).disabled(!model.canApplyRecommendations)
+                if preview {
+                    Button(model.isEnabled ? "应用预览分组" : "启用并应用预览分组") {
+                        Task { await model.applyRecommendedLayout(overrides: draft) }
+                    }.buttonStyle(.borderedProminent).disabled(!model.canApplyRecommendations)
+                }
             }.font(.system(size: 11))
             if !model.permissions.accessibility || !model.permissions.screenRecording {
                 HStack {
@@ -63,5 +71,6 @@ struct InitialLayoutReview: View {
                 }
             }
         }
+        .onChange(of: model.needsInitialLayoutReview) { _, _ in draft.removeAll() }
     }
 }

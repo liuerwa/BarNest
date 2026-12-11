@@ -68,6 +68,9 @@ struct StatusItemIdentityCatalog {
     }
     mutating func retain(_ windows: Set<CGWindowID>) { ids = ids.filter { windows.contains($0.key.window) } }
     mutating func id(window: CGWindowID, pid: pid_t, base: String, sceneY: Int = 0) -> String {
+        // A corrected source must release the old app's slot. Window IDs can
+        // survive a hosted scene's metadata/accessibility reclassification.
+        ids = ids.filter { $0.key.window != window || $0.key.pid != pid || $0.key.base == base }
         let key = Key(window: window, pid: pid, base: base, sceneY: sceneY)
         if let ordinal = ids[key] { return "\(base)|\(ordinal)" }
         let used = Set(ids.filter { $0.key.base == base && $0.key.sceneY == sceneY }.map(\.value))
@@ -130,9 +133,10 @@ final class MenuBarScanner {
     private let accessibility = AccessibilityCatalog()
     private var stateCatalog = StateWindowCatalog()
     private var identityCatalog = StatusItemIdentityCatalog()
+    private var legacyIdentityCatalog = StatusItemIdentityCatalog()
     private struct Source { let ownerPID: pid_t; let title: String; let app: NSRunningApplication }
     private var knownSources: [CGWindowID: Source] = [:]
-    private var lastNativeIDs: Set<CGWindowID> = []
+    private var lastNativeFrames: [CGWindowID: CGRect] = [:]
     private var statePositions: [StateMetric: CGFloat] = [:]
     private var lastStateRead = Date.distantPast
 
@@ -165,9 +169,11 @@ final class MenuBarScanner {
             return (wid, pid, frame, info[kCGWindowName as String] as? String ?? "", info[kCGWindowIsOnscreen as String] as? Bool ?? false)
         }.sorted { $0.2.minX == $1.2.minX ? $0.0 < $1.0 : $0.2.minX < $1.2.minX }
 
-        let candidateIDs = Set(candidates.map { $0.0 })
-        if !lastNativeIDs.isEmpty && !candidateIDs.isSubset(of: lastNativeIDs) { accessibility.invalidate() }
-        lastNativeIDs = candidateIDs
+        let frames = Dictionary(candidates.map { ($0.0, $0.2) }, uniquingKeysWith: { first, _ in first })
+        // AX entries include positions. A native move can invalidate them even
+        // when the window IDs are unchanged; stale positions swap app labels.
+        if frames != lastNativeFrames { accessibility.invalidate() }
+        lastNativeFrames = frames
         accessibility.update()
         let stateWindows = candidates.compactMap { id, _, frame, title, _ -> StateWindowCatalog.Window? in
             guard title == StateMetric.bundle || StateMetric.named(title) != nil else { return nil }
@@ -180,6 +186,7 @@ final class MenuBarScanner {
         unidentifiedCount = 0
         let liveIDs = Set(candidates.map { $0.0 })
         identityCatalog.retain(liveIDs)
+        legacyIdentityCatalog.retain(liveIDs)
         knownSources = knownSources.filter { liveIDs.contains($0.key) && !$0.value.app.isTerminated }
         return candidates.compactMap { wid, pid, frame, title, onScreen in
             if let menuBarY, abs(frame.minY - menuBarY) > 4 { return nil }
@@ -191,7 +198,7 @@ final class MenuBarScanner {
             }
             let metric = metrics[wid]
             let known = knownSources[wid].flatMap { $0.ownerPID == pid && $0.title == title ? $0.app : nil }
-            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? accessible?.app ?? known ?? owner
+            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? known ?? accessible?.app ?? owner
             if let app, app.bundleIdentifier != StatusItemLabel.host {
                 knownSources[wid] = Source(ownerPID: pid, title: title, app: app)
             }
@@ -209,7 +216,7 @@ final class MenuBarScanner {
             let sceneY = Int(frame.minY.rounded())
             let nativeID = identityCatalog.id(window: wid, pid: pid, base: base, sceneY: sceneY)
             let legacyBase = "\(bundle)|\(axIdentifier ?? title)"
-            let oldID = legacyBase == base ? nativeID : identityCatalog.id(window: wid, pid: pid, base: legacyBase, sceneY: sceneY)
+            let oldID = legacyBase == base ? nativeID : legacyIdentityCatalog.id(window: wid, pid: pid, base: legacyBase, sceneY: sceneY)
             let id = metric.map { "\(StateMetric.bundle)|\($0.identifier)|0" } ?? nativeID
             let name = metric.map { "State · \($0.label)" } ?? (bundle == StateMetric.bundle ? "State · 待识别监控项" : label.name)
             return MenuBarItem(id: id, windowID: wid, ownerPID: pid,
