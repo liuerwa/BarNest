@@ -4,9 +4,9 @@
 
 ## 安装与更新
 
-登录有仓库访问权限的 GitHub 账号，在 [Releases](https://github.com/liuerwa/BarNest/releases/latest) 下载 `BarNest.dmg`。退出已运行的小栏，双击 DMG，将 `BarNest.app` 拖到同一窗口中的「Applications（应用程序）」文件夹，再从访达的「应用程序」打开小栏。支持 macOS 14 或更高版本。从 v1.0.2 起，个人发行版使用固定的本机代码签名证书，保持相同的应用标识与证书要求。由 v1.0.0/1 的临时签名首次迁移时可能需要重新授权一次；后续发布复用原身份，避免每次升级改变权限身份。此自用证书不等于 Apple Developer ID，也未经 Apple 公证。
+在公开的 [Releases](https://github.com/liuerwa/BarNest/releases/latest) 下载 `BarNest.dmg`。退出已运行的小栏，双击 DMG，将 `BarNest.app` 拖到同一窗口中的「Applications（应用程序）」文件夹，再从访达的「应用程序」打开小栏。支持 macOS 14 或更高版本。从 v1.0.2 起，个人发行版使用固定的本机代码签名证书，保持相同的应用标识与证书要求。由 v1.0.0/1 的临时签名首次迁移时可能需要重新授权一次；后续发布复用原身份，避免每次升级改变权限身份。此自用证书不等于 Apple Developer ID，也未经 Apple 公证。
 
-应用启动时及运行期间每 24 小时检查一次新版本。「关于小栏 → 软件更新」也可手动检查。应用内更新需要本机已安装 GitHub CLI 并通过 `gh auth login` 登录有仓库权限的账号。点「安装新版本并重新打开」后，应用会下载 ZIP、验证 Ed25519 发布签名并替换当前程序。安装路径和用户偏好会保留。
+应用启动时及运行期间每 24 小时检查一次新版本。「关于小栏 → 软件更新」也可手动检查。应用内更新需要本机已安装 GitHub CLI 并通过 `gh auth login` 登录 GitHub 账号。点「安装新版本并重新打开」后，应用会下载 ZIP、验证 Ed25519 发布签名并替换当前程序。安装路径和用户偏好会保留。
 
 ## 屏幕录制权限
 
