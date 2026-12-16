@@ -25,6 +25,9 @@ final class AppModel: NSObject, ObservableObject {
     private var entry: NSStatusItem?
     private var hidden: NSStatusItem?
     private var always: NSStatusItem?
+    private var reversedDividers = false
+    private var collectionDivider: NSStatusItem? { reversedDividers ? always : hidden }
+    private var permanentDivider: NSStatusItem? { reversedDividers ? hidden : always }
     private var defaultLayoutTask: Task<Void, Never>?
     private var refreshTimer: Timer?
     private var collapseTask: Task<Void, Never>?
@@ -77,7 +80,11 @@ final class AppModel: NSObject, ObservableObject {
     func recommendedGroups(overrides: [String: ItemGroup] = [:]) -> [String: ItemGroup] {
         LayoutPlanning.recommendations(for: items, saved: preferences.value.groups, overrides: overrides)
     }
-    var layoutTargetsReady: Bool { boundary(for: .visible) != nil && boundary(for: .hidden) != nil && boundary(for: .alwaysHidden) != nil }
+    var layoutTargetsReady: Bool {
+        guard boundary(for: .visible) != nil, let normal = dividerFrame(collectionDivider),
+              let permanent = dividerFrame(permanentDivider) else { return false }
+        return ItemClassifier.reversedDividers(hidden: normal, always: permanent) == false
+    }
     var canEditLayout: Bool { isEnabled && permissions.accessibility && layoutTargetsReady && !busy }
 
     func rescanLayout() {
@@ -96,7 +103,7 @@ final class AppModel: NSObject, ObservableObject {
     }
     func physicalGroup(of item: MenuBarItem) -> ItemGroup {
         ItemClassifier.group(item: MenuBarScanner.frame(of: item.windowID) ?? item.frame,
-                             hiddenBoundary: dividerFrame(hidden), alwaysBoundary: dividerFrame(always))
+                             hiddenBoundary: dividerFrame(collectionDivider), alwaysBoundary: dividerFrame(permanentDivider))
     }
 
     func binding<Value>(_ keyPath: WritableKeyPath<StoredPreferences, Value>) -> Binding<Value> {
@@ -279,6 +286,7 @@ final class AppModel: NSObject, ObservableObject {
         if let always { NSStatusBar.system.removeStatusItem(always) }
         hidden = nil
         always = nil
+        reversedDividers = false
         hostedWindowIDs.removeAll()
         isEnabled = false
         isExpanded = true
@@ -348,8 +356,8 @@ final class AppModel: NSObject, ObservableObject {
         NSAnimationContext.current.duration = 0
         NSAnimationContext.current.allowsImplicitAnimation = false
         defer { NSAnimationContext.endGrouping() }
-        if let hidden, hidden.length != hiddenLength { hidden.length = hiddenLength; dividerResizeCount += 1 }
-        if let always, always.length != alwaysLength { always.length = alwaysLength; dividerResizeCount += 1 }
+        if let hidden = collectionDivider, hidden.length != hiddenLength { hidden.length = hiddenLength; dividerResizeCount += 1 }
+        if let always = permanentDivider, always.length != alwaysLength { always.length = alwaysLength; dividerResizeCount += 1 }
         if hidden?.button?.imagePosition != .imageRight { hidden?.button?.imagePosition = .imageRight }
         if always?.button?.imagePosition != .imageRight { always?.button?.imagePosition = .imageRight }
         updateEntryIcon()
@@ -493,7 +501,7 @@ final class AppModel: NSObject, ObservableObject {
         // those by bundle title, retaining their creation order within a scene.
         let bundle = Bundle.main.bundleIdentifier ?? "local.barnest.mac"
         let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
-        let matches = windows.compactMap { info -> (CGWindowID, CGRect)? in
+        let matches = windows.compactMap { info -> (CGWindowID, CGRect, String)? in
             guard let title = info[kCGWindowName as String] as? String,
                   title == bundle || title.hasPrefix("BarNest."),
                   (info[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.statusWindow)),
@@ -501,7 +509,7 @@ final class AppModel: NSObject, ObservableObject {
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
                   ItemClassifier.isLayoutTarget(frame) else { return nil }
-            return (wid, frame)
+            return (wid, frame, title)
         }.sorted { $0.0 < $1.0 }
         let expected = isEnabled ? 3 : 1
         // Stale scene replicas can coexist briefly during display changes.
@@ -511,7 +519,7 @@ final class AppModel: NSObject, ObservableObject {
         let temporaryY = temporaryIDs.isEmpty ? nil : items.first?.frame.minY
         let interactionY = transactionMenuBarY ?? panelMenuBarY ?? settingsMenuBarY ?? temporaryY
         let preferredY = interactionY.map { Int($0.rounded()) } ?? mouseY
-        let selected: [(CGWindowID, CGRect)]
+        let selected: [(CGWindowID, CGRect, String)]
         if let preferredY {
             // Wait for this scene to settle; falling back to another display
             // during creation selects a replica that cannot receive the drag.
@@ -522,12 +530,22 @@ final class AppModel: NSObject, ObservableObject {
         hostedWindowIDs.removeAll()
         if selected.count >= expected {
             let ordered = Array(selected.suffix(expected))
-            hostedWindowIDs["entry"] = ordered[0].0
-            if isEnabled {
-                hostedWindowIDs["hidden"] = ordered[1].0
-                hostedWindowIDs["always"] = ordered[2].0
+            // Named scenes expose the autosave identifiers. Other displays
+            // expose only the bundle, in creation order.
+            let names = isEnabled ? ["Entry", "Hidden", "Always"] : ["Entry"]
+            var anonymous = ordered.filter { $0.2 == bundle }.makeIterator()
+            for name in names {
+                let match = ordered.first { $0.2 == "BarNest." + name } ?? anonymous.next()
+                hostedWindowIDs[name.lowercased()] = match?.0
             }
         }
+        guard isEnabled, let first = dividerFrame(hidden), let second = dividerFrame(always),
+              let reversed = ItemClassifier.reversedDividers(hidden: first, always: second),
+              reversed != reversedDividers else { return }
+        reversedDividers = reversed
+        collectionDivider?.button?.image = NSImage(systemSymbolName: "line.diagonal", accessibilityDescription: "收纳分界线")
+        permanentDivider?.button?.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "始终隐藏分界线")
+        updateDividers()
     }
 
     private func dividerFrame(_ item: NSStatusItem?) -> CGRect? {
@@ -561,7 +579,7 @@ final class AppModel: NSObject, ObservableObject {
             }
         } else { missingEntrySince = nil }
         if let flag = CommandLine.arguments.firstIndex(of: "--runtime-report"), CommandLine.arguments.count > flag + 1 {
-            let statuses = [("entry", entry), ("hidden", hidden), ("always", always)].map { name, item -> [String: Any] in
+            let statuses = [("entry", entry), ("hidden", collectionDivider), ("always", permanentDivider)].map { name, item -> [String: Any] in
                 ["name": name, "number": item?.button?.window?.windowNumber ?? -999,
                  "logicalFrame": item?.button?.window.map { NSStringFromRect($0.frame) } ?? "nil",
                  "length": item?.length ?? -999, "resolvedID": resolvedWindowID(item).map { Int($0) } ?? -1,
@@ -603,7 +621,7 @@ final class AppModel: NSObject, ObservableObject {
     func group(of item: MenuBarItem) -> ItemGroup {
         if !item.isMovable { return .visible }
         if let group = preferences.value.groups[item.id] { return group }
-        return ItemClassifier.group(item: item.frame, hiddenBoundary: dividerFrame(hidden), alwaysBoundary: dividerFrame(always))
+        return ItemClassifier.group(item: item.frame, hiddenBoundary: dividerFrame(collectionDivider), alwaysBoundary: dividerFrame(permanentDivider))
     }
     func name(of item: MenuBarItem) -> String {
         let alias = preferences.value.aliases[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -739,8 +757,8 @@ final class AppModel: NSObject, ObservableObject {
                 if forceReorder || physicalGroup(of: item) != desired {
                     guard let target = desired == .visible ? visibleTarget(excluding: item.id) : boundary(for: desired) else { failures.append(name(of: item)); continue }
                     let accepts: (CGRect) -> Bool = { frame in
-                        ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.hidden),
-                                             alwaysBoundary: self.dividerFrame(self.always)) == desired
+                        ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.collectionDivider),
+                                             alwaysBoundary: self.dividerFrame(self.permanentDivider)) == desired
                     }
                     try await events.move(item, beside: target, toLeft: true, acceptingPosition: forceReorder ? nil : accepts)
                     try await Task.sleep(for: .milliseconds(150))
@@ -791,8 +809,8 @@ final class AppModel: NSObject, ObservableObject {
         let item: NSStatusItem?
         switch group {
         case .visible: item = entry
-        case .hidden: item = hidden
-        case .alwaysHidden: item = always
+        case .hidden: item = collectionDivider
+        case .alwaysHidden: item = permanentDivider
         }
         return resolvedWindowID(item)
     }
@@ -872,8 +890,8 @@ final class AppModel: NSObject, ObservableObject {
                     $0.id != item.id && !temporaryIDs.contains($0.id) && group(of: $0) == saved && $0.frame.minX > item.frame.minX
                 }.min { $0.frame.minX < $1.frame.minX }
                 try await events.move(item, beside: target, toLeft: true) { frame in
-                    ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.hidden),
-                                         alwaysBoundary: self.dividerFrame(self.always)) == .visible
+                    ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.collectionDivider),
+                                         alwaysBoundary: self.dividerFrame(self.permanentDivider)) == .visible
                 }
                 if preferences.value.groups[item.id] == nil { preferences.value.groups[item.id] = saved }
                 recordTemporaryReveal(item.id, returningTo: neighbor?.windowID ?? fallback)
@@ -931,8 +949,8 @@ final class AppModel: NSObject, ObservableObject {
         defer { finishInteraction() }
         do {
             try await events.move(item, beside: target, toLeft: true) { frame in
-                ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.hidden),
-                                     alwaysBoundary: self.dividerFrame(self.always)) == saved
+                ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.collectionDivider),
+                                     alwaysBoundary: self.dividerFrame(self.permanentDivider)) == saved
             }
             clearTemporaryReveal(id)
         } catch { message = "临时图标归位失败：\(error.localizedDescription)" }

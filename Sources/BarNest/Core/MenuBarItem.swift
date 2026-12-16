@@ -56,7 +56,47 @@ extension Array where Element == MenuBarItem {
     }
 }
 
-/// Anonymous icons from the same app keep their identities when reordered.
+//// On another display the same Control Center item may have an explicit
+/// bundle title instead of Item-0. Match the slot relative to the right edge,
+/// including offscreen slots. Never guess between inconsistent replicas.
+struct HostedSourceIndex {
+    private struct Slot: Hashable {
+        let host: pid_t
+        let right: Int
+        let width: Int
+    }
+    private let displays: [CGRect]
+    private var sources: [Slot: [Int: Set<String>]] = [:]
+
+    init(displays: [CGRect]) { self.displays = displays }
+
+    private func location(host: pid_t, frame: CGRect) -> (Slot, Int)? {
+        let matches = displays.indices.filter { abs(displays[$0].minY - frame.minY) <= 4 }
+        guard matches.count == 1, let screen = matches.first else { return nil }
+        return (Slot(host: host, right: Int((displays[screen].maxX - frame.maxX).rounded()),
+                     width: Int(frame.width.rounded())), screen)
+    }
+
+    mutating func record(host: pid_t, frame: CGRect, bundle: String) {
+        guard let (slot, screen) = location(host: host, frame: frame) else { return }
+        sources[slot, default: [:]][screen, default: []].insert(bundle)
+    }
+
+    func source(host: pid_t, frame: CGRect) -> String? {
+        guard let (slot, screen) = location(host: host, frame: frame) else { return nil }
+        // The clock at the trailing edge can differ by a few points across
+        // displays. Keep the tolerance below a neighbouring icon's width.
+        var bundles = Set<String>()
+        for offset in -3...3 {
+            let key = Slot(host: host, right: slot.right + offset, width: slot.width)
+            guard let candidates = sources[key] else { continue }
+            for (other, names) in candidates where other != screen { bundles.formUnion(names) }
+        }
+        return bundles.count == 1 ? bundles.first : nil
+    }
+}
+
+// Anonymous icons from the same app keep their identities when reordered.
 struct StatusItemIdentityCatalog {
     private struct Key: Hashable { let window: CGWindowID; let pid: pid_t; let base: String; let sceneY: Int }
     private var ids: [Key: Int] = [:]
@@ -81,6 +121,15 @@ struct StatusItemIdentityCatalog {
 }
 
 enum ItemClassifier {
+    // The normal section is between the two dividers. macOS can restore
+    // autosaved positions in the opposite order to NSStatusItem creation.
+    static func reversedDividers(hidden: CGRect, always: CGRect) -> Bool? {
+        guard isLayoutTarget(hidden), isLayoutTarget(always), abs(hidden.minY - always.minY) <= 4 else { return nil }
+        if hidden.maxX <= always.minX + 1 { return true }
+        if always.maxX <= hidden.minX + 1 { return false }
+        return nil
+    }
+
     static func isLayoutTarget(_ frame: CGRect) -> Bool {
         frame.width >= 20 && frame.height >= 16 && frame.height <= 80
     }
@@ -155,7 +204,7 @@ final class MenuBarScanner {
         return statePositions
     }
     private(set) var unidentifiedCount = 0
-    func invalidate() { accessibility.invalidate() }
+    func invalidate() { accessibility.invalidate(); knownSources.removeAll() }
     var accessibilityReport: [[String: Any]] {
         accessibility.entries.map { ["app": $0.app.bundleIdentifier ?? "", "title": $0.title, "identifier": $0.identifier, "frame": NSStringFromRect($0.frame)] }
     }
@@ -188,6 +237,14 @@ final class MenuBarScanner {
         }
         let stateApp = NSRunningApplication.runningApplications(withBundleIdentifier: StateMetric.bundle).first
         let screens = NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { CGDisplayBounds($0.uint32Value) } }
+        var replicas = HostedSourceIndex(displays: screens)
+        var namedApps: [String: NSRunningApplication] = [:]
+        for (_, pid, frame, title, _) in candidates where title.contains(".") {
+            guard let app = namedApps[title] ?? NSRunningApplication.runningApplications(withBundleIdentifier: title).first,
+                  app.bundleIdentifier != StatusItemLabel.host else { continue }
+            namedApps[title] = app
+            if screens.count > 1 { replicas.record(host: pid, frame: frame, bundle: title) }
+        }
         let metrics = stateCatalog.resolve(stateWindows, sourcePID: stateApp?.processIdentifier, displays: screens,
                                            positions: preferredStatePositions())
         unidentifiedCount = 0
@@ -198,14 +255,16 @@ final class MenuBarScanner {
         return candidates.compactMap { wid, pid, frame, title, onScreen in
             if let menuBarY, abs(frame.minY - menuBarY) > 4 { return nil }
             let owner = NSRunningApplication(processIdentifier: pid)
-            let titleApp = title.isEmpty ? nil : NSRunningApplication.runningApplications(withBundleIdentifier: title).first
-            // Trust an explicit source bundle over an AX element at a stale position.
-            let accessible = accessibility.match(frame: frame).flatMap { entry in
-                titleApp == nil || entry.app.processIdentifier == titleApp?.processIdentifier ? entry : nil
-            }
-            let metric = metrics[wid]
+            let mirror = owner?.bundleIdentifier == StatusItemLabel.host && title.hasPrefix("Item-")
+                ? replicas.source(host: pid, frame: frame).flatMap { namedApps[$0] } : nil
+            let explicit = (StateMetric.named(title) != nil ? stateApp : nil) ?? namedApps[title]
+            let match = accessibility.match(frame: frame)
+            // A fresh observation must be able to correct a cached Item-0. A
+            // conflicting AX element must never receive another app's clicks.
             let known = knownSources[wid].flatMap { $0.ownerPID == pid && $0.title == title ? $0.app : nil }
-            let app = (StateMetric.named(title) != nil ? stateApp : nil) ?? titleApp ?? known ?? accessible?.app ?? owner
+            let app = explicit ?? mirror ?? match?.app ?? known ?? owner
+            let accessible = match.flatMap { $0.app.processIdentifier == app?.processIdentifier ? $0 : nil }
+            let metric = metrics[wid]
             if let app, app.bundleIdentifier != StatusItemLabel.host {
                 knownSources[wid] = Source(ownerPID: pid, title: title, app: app)
             }

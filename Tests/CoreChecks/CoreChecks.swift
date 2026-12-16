@@ -25,6 +25,31 @@ struct CoreChecks {
         try check(ItemClassifier.isLayoutTarget(CGRect(x: -4800, y: -1080, width: 5016, height: 30)), "settled collapsed dividers remain valid targets off screen")
         try check(CGWindowID(exactly: -1) == nil, "unallocated status window IDs cannot overflow")
 
+        // Reproduce the two adjacent, reversed 5016-point dividers on a
+        // dual-display desktop. A new icon opens a gap at the drop position.
+        let left = rect(-9167, 5016), right = rect(-4151, 5016)
+        try check(ItemClassifier.reversedDividers(hidden: left, always: right) == true, "restored dividers use physical order even when their autosave names are reversed")
+        try check(ItemClassifier.reversedDividers(hidden: right, always: left) == false, "normal divider order is preserved")
+        try check(ItemClassifier.reversedDividers(hidden: left, always: left) == nil, "overlapping scene placeholders cannot receive a move")
+        let shifted = left.offsetBy(dx: -38, dy: 0)
+        try check(ItemClassifier.group(item: rect(right.minX - 38, 38), hiddenBoundary: right, alwaysBoundary: shifted) == .hidden,
+                  "a FastZip-sized icon dropped beside the right divider remains in normal collection")
+        try check(ItemClassifier.group(item: rect(shifted.minX - 38, 38), hiddenBoundary: right, alwaysBoundary: shifted) == .alwaysHidden,
+                  "the left divider still protects permanent hiding")
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let external = CGRect(x: -521, y: -1080, width: 2560, height: 1080)
+        var sources = HostedSourceIndex(displays: [laptop, external])
+        let named = CGRect(x: 1545, y: -1080, width: 38, height: 24)
+        let anonymous = CGRect(x: 1020, y: 0, width: 38, height: 33)
+        sources.record(host: 1, frame: named, bundle: "cn.better365.FastZip")
+        try check(sources.source(host: 1, frame: anonymous) == "cn.better365.FastZip", "a mirrored Item-0 resolves to FastZip despite different menu bar heights")
+        try check(sources.source(host: 1, frame: anonymous.offsetBy(dx: 38, dy: 0)) == nil && sources.source(host: 2, frame: anonymous) == nil,
+                  "another icon or another host cannot inherit the mirrored identity")
+        sources.record(host: 1, frame: named.offsetBy(dx: -10_000, dy: 0), bundle: "local.hidden")
+        try check(sources.source(host: 1, frame: anonymous.offsetBy(dx: -10_000, dy: 0)) == "local.hidden", "mirrored identities survive offscreen collection")
+        sources.record(host: 1, frame: named, bundle: "local.conflict")
+        try check(sources.source(host: 1, frame: anonymous) == nil, "conflicting mirrored sources are ignored")
+
         func hosted(_ title: String = "", _ ax: String = "", _ id: String = "") -> StatusItemLabel? {
             StatusItemLabel.resolve(bundle: StatusItemLabel.host, appName: "控制中心", windowTitle: title, axTitle: ax, axID: id)
         }
