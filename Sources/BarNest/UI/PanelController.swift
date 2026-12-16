@@ -194,8 +194,8 @@ private struct StripItem: View {
             } else {
                 ItemIcon(model: model, item: item, size: prefs.panelIconSize)
             }
-            StripButton(id: item.id, title: model.name(of: item), enabled: !model.busy) { right in
-                Task { await model.activate(item, right: right) }
+            StripButton(id: item.id, title: model.name(of: item) + " · 左键临时显示并打开应用，右键打开原菜单", enabled: !model.busy) { right in
+                Task { await model.activate(item, action: right ? .rightMenu : .openApplication) }
             }
         }
         .frame(width: width, height: StripMetrics.height(prefs) - 8)
@@ -270,7 +270,7 @@ private struct IconPanelView: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: min(model.preferences.value.panelColumns, max(3, model.panelItems.count))), spacing: 8) {
                         ForEach(filtered) { item in
-                            Button { Task { await model.activate(item) } } label: {
+                            Button { Task { await model.activate(item, action: .openApplication) } } label: {
                                 VStack(spacing: 6) {
                                     ItemIcon(model: model, item: item, size: model.preferences.value.panelIconSize)
                                     if model.preferences.value.panelShowsNames {
@@ -279,10 +279,10 @@ private struct IconPanelView: View {
                                 }.frame(maxWidth: .infinity).frame(height: model.preferences.value.panelShowsNames ? 58 : 40)
                                     .padding(3).contentShape(RoundedRectangle(cornerRadius: 8))
                             }.buttonStyle(PanelIconButtonStyle()).disabled(model.busy)
-                                .help("\(model.name(of: item)) · 临时显示并打开原菜单")
+                                .help("\(model.name(of: item)) · 临时显示并打开应用")
                                 .contextMenu {
-                                    Button("打开原应用菜单") { Task { await model.activate(item) } }
-                                    Button("打开原应用右键菜单") { Task { await model.activate(item, right: true) } }
+                                    Button("打开原应用菜单") { Task { await model.activate(item, action: .menu) } }
+                                    Button("打开原应用右键菜单") { Task { await model.activate(item, action: .rightMenu) } }
                                     Divider()
                                     Button("始终显示") { Task { await model.changeGroup(item, to: .visible) } }
                                     Button("始终隐藏") { Task { await model.changeGroup(item, to: .alwaysHidden) } }
@@ -305,7 +305,7 @@ private struct IconPanelView: View {
                 if !model.temporaryIDs.isEmpty {
                     Button("收回临时图标") { Task { await model.returnAll() } }.font(.system(size: 10)).buttonStyle(.link)
                 } else {
-                    Text("点击打开原菜单").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    Text("点击临时显示并打开应用").font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
             }
         }

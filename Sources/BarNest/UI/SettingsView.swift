@@ -163,7 +163,7 @@ private struct GeneralSettings: View {
                     Text("普通模式").tag(DisplayMode.fold)
                     Text("聚合模式").tag(DisplayMode.panel)
                 }.pickerStyle(.segmented)
-                Text(model.preferences.value.mode == .fold ? "在系统菜单栏展开收纳图标。始终隐藏的图标不会展开。" : "在菜单栏下方展开独立工具条，左键或右键打开应用菜单。")
+                Text(model.preferences.value.mode == .fold ? "在系统菜单栏展开收纳图标。始终隐藏的图标不会展开。" : "左键点击收纳图标，临时显示到菜单栏并打开应用。右键可访问原菜单。")
                     .foregroundStyle(.secondary).font(.caption)
                 Toggle("登录 Mac 时自动启动小栏", isOn: Binding(get: { model.permissions.loginEnabled }, set: { model.permissions.setLoginEnabled($0) }))
                 Picker("左键点击小栏图标", selection: Binding(get: { model.preferences.value.entryShowsMenu == true }, set: { model.preferences.value.entryShowsMenu = $0 })) {
@@ -199,7 +199,7 @@ private struct GeneralSettings: View {
                             }.labelsHidden().frame(width: 130)
                         }
                     }
-                    Text("点击浮窗图标后，将真实图标临时移回菜单栏，打开原应用菜单。菜单使用期间会延后归位。")
+                    Text("只有菜单的工具会尝试打开原菜单。使用菜单时会延后归位，归位不会关闭应用。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
 

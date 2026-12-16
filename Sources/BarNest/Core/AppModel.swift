@@ -110,7 +110,7 @@ final class AppModel: NSObject, ObservableObject {
         shortcut.onItem = { [weak self] id in
             guard let self, isEnabled, !busy, let item = items.first(where: { $0.id == id }),
                   let binding = preferences.value.itemShortcuts?[id] else { return }
-            Task { await self.activate(item, revealOnly: binding.revealOnly) }
+            Task { await self.activate(item, action: binding.revealOnly ? .revealOnly : .menu) }
         }
         configureShortcut()
         preferences.$value.dropFirst().removeDuplicates().sink { [weak self] value in
@@ -845,7 +845,9 @@ final class AppModel: NSObject, ObservableObject {
         if pendingScreenChange { refresh() }
     }
 
-    func activate(_ selected: MenuBarItem, right: Bool = false, revealOnly: Bool = false) async {
+    enum ItemAction { case openApplication, menu, rightMenu, revealOnly }
+
+    func activate(_ selected: MenuBarItem, action: ItemAction) async {
         guard isEnabled, !busy, let item = items.first(where: { $0.id == selected.id }) else { return }
         if !layoutTargetsReady && group(of: item) != .visible {
             panelError = "系统菜单栏尚未就绪，请检查系统设置中的菜单栏显示开关。"
@@ -876,7 +878,18 @@ final class AppModel: NSObject, ObservableObject {
                 if preferences.value.groups[item.id] == nil { preferences.value.groups[item.id] = saved }
                 recordTemporaryReveal(item.id, returningTo: neighbor?.windowID ?? fallback)
             }
-            if !revealOnly { try await events.click(item, right: right) }
+            guard isEnabled, !Task.isCancelled else { return }
+            switch action {
+            case .revealOnly: break
+            case .menu, .rightMenu:
+                try await events.click(item, right: action == .rightMenu)
+            case .openApplication:
+                if try await PanelApplication.open(item) { return }
+                // A menu-only app may already have handled the reopen request.
+                guard isEnabled, !pendingScreenChange, !hasOpenSystemMenu(),
+                      MenuBarScanner.frame(of: item.windowID) != nil else { return }
+                try await events.click(item)
+            }
         } catch {
             panelError = error.localizedDescription
             message = error.localizedDescription
