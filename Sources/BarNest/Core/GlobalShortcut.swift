@@ -3,27 +3,53 @@ import Carbon
 
 @MainActor
 final class GlobalShortcut {
-    private var hotKey: EventHotKeyRef?
+    private var keys: [UInt32: EventHotKeyRef] = [:]
+    private var targets: [UInt32: String] = [:]
+    var onItem: ((String) -> Void)?
     private var handler: EventHandlerRef?
     var onPress: (() -> Void)?
 
     init() {
         var specification = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let context else { return OSStatus(eventNotHandledErr) }
             let shortcut = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { shortcut.onPress?() }
+            var hotKey = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey) == noErr,
+                  hotKey.signature == 0x424E5354 else { return OSStatus(eventNotHandledErr) }
+            MainActor.assumeIsolated {
+                if hotKey.id == 1 { shortcut.onPress?() }
+                else if let id = shortcut.targets[hotKey.id] { shortcut.onItem?(id) }
+            }
             return noErr
         }, 1, &specification, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
-    func register(key: UInt32, modifiers: UInt32) -> Bool {
-        if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
-        let identifier = EventHotKeyID(signature: 0x424E5354, id: 1)
-        return RegisterEventHotKey(key, modifiers, identifier, GetApplicationEventTarget(), 0, &hotKey) == noErr
+    func register(_ preferences: StoredPreferences) -> [String] {
+        unregister()
+        var failed: [String] = []
+        func add(_ index: UInt32, _ key: UInt32, _ modifiers: UInt32, _ target: String) {
+            let identifier = EventHotKeyID(signature: 0x424E5354, id: index)
+            var ref: EventHotKeyRef?
+            guard modifiers != 0, RegisterEventHotKey(key, modifiers, identifier, GetApplicationEventTarget(), 0, &ref) == noErr,
+                  let ref else { failed.append(target); return }
+            keys[index] = ref
+            if index > 1 { targets[index] = target }
+        }
+        add(1, preferences.shortcutKey, preferences.shortcutModifiers, "展开 / 收起")
+        for (index, pair) in (preferences.itemShortcuts ?? [:]).sorted(by: { $0.key < $1.key }).enumerated() {
+            add(UInt32(index + 2), pair.value.key, pair.value.modifiers, pair.key)
+        }
+        return failed
+    }
+    private func unregister() {
+        for ref in keys.values { UnregisterEventHotKey(ref) }
+        keys.removeAll()
+        targets.removeAll()
     }
     func stop() {
-        if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
+        unregister()
         if let handler { RemoveEventHandler(handler); self.handler = nil }
     }
 

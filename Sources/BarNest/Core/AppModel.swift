@@ -29,17 +29,29 @@ final class AppModel: NSObject, ObservableObject {
     private var refreshTimer: Timer?
     private var collapseTask: Task<Void, Never>?
     private var returnTasks: [String: Task<Void, Never>] = [:]
-    private var returnLocations: [String: (CGWindowID, Bool)] = [:]
+    private var returnLocations: [String: CGWindowID] = [:]
     private var subscriptions: Set<AnyCancellable> = []
     private var settingsWindow: NSWindow?
     private var panel: PanelController?
     private var hoverMonitor: Any?
     private var hoverTask: Task<Void, Never>?
-    private var lastShortcut = ""
+    private var blankMonitor: Any?
+    private var displayTask: Task<Void, Never>?
+    private var restoreTask: Task<Void, Never>?
+    private var pendingScreenChange = false
+    private var missingEntrySince: Date?
+    private var promptedForEntry = false
+    @Published private(set) var panelError: String?
+    var menuIsTracking: Bool { menuActivity.isMenuOpen || MenuActivityMonitor.focusedElementIsMenu() }
+    var protectsPanel: Bool { ignoresLayoutClicks || menuActivity.isMenuOpen || hasOpenSystemMenu() }
+    func panelDidClose() { capture.cancelPending(); panelError = nil; panelMenuBarY = nil }
+    func setPinned(_ pinned: Bool) { preferences.value.panelPinned = pinned }
     private var lastEntryIconToken = ""
     private var layoutInputSettlesAt = Date.distantPast
     var ignoresLayoutClicks: Bool { busy || Date() < layoutInputSettlesAt }
     private var transactionMenuBarY: CGFloat?
+    private var panelMenuBarY: CGFloat?
+    private var settingsMenuBarY: CGFloat?
     private var hostedWindowIDs: [String: CGWindowID] = [:]
     private var lastAppliedPreferences: StoredPreferences
     private var preferencesUpdateScheduled = false
@@ -95,6 +107,11 @@ final class AppModel: NSObject, ObservableObject {
     func start() {
         createEntry()
         shortcut.onPress = { [weak self] in self?.toggle() }
+        shortcut.onItem = { [weak self] id in
+            guard let self, isEnabled, !busy, let item = items.first(where: { $0.id == id }),
+                  let binding = preferences.value.itemShortcuts?[id] else { return }
+            Task { await self.activate(item, revealOnly: binding.revealOnly) }
+        }
         configureShortcut()
         preferences.$value.dropFirst().removeDuplicates().sink { [weak self] value in
             guard let self else { return }
@@ -115,19 +132,36 @@ final class AppModel: NSObject, ObservableObject {
         }
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
             .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification))
-            .sink { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.refresh() } }
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.screenChanged() }
             .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.refresh() } }
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.screenChanged() }
             .store(in: &subscriptions)
         hoverMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
             Task { @MainActor in self?.handleHover() }
+        }
+        blankMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            guard let self, self.isEnabled, !self.ignoresLayoutClicks, !MenuBarEvents.isOwn(event.cgEvent),
+                  let trigger = self.preferences.value.blankTrigger,
+                  (trigger == .click && event.clickCount == 1) || (trigger == .doubleClick && event.clickCount == 2),
+                  self.isBlankMenuBar() else { return }
+            self.toggle()
         }
         checkConflicts()
         refresh()
         if preferences.value.hasCompletedSetup && conflicts.isEmpty {
             enable()
         } else { showSettings() }
+    }
+
+    private func screenChanged() {
+        displayTask?.cancel()
+        pendingScreenChange = true
+        displayTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard let self else { return }
+            self.refresh()
+        }
     }
 
     private func createEntry() {
@@ -150,6 +184,7 @@ final class AppModel: NSObject, ObservableObject {
         guard let event = NSApp.currentEvent, !MenuBarEvents.isOwn(event.cgEvent), !ignoresLayoutClicks else { return }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) { showMenu() }
         else if event.modifierFlags.contains(.option) { showSettings() }
+        else if preferences.value.entryShowsMenu == true { showMenu() }
         else { toggle() }
     }
 
@@ -164,6 +199,9 @@ final class AppModel: NSObject, ObservableObject {
         menu.autoenablesItems = false
         add(isEnabled ? "暂停收纳（恢复全部图标）" : "启用菜单栏收纳", #selector(toggleEnabled))
         add("展开 / 收起", #selector(toggleFromMenu), enabled: isEnabled)
+        if preferences.value.mode == .panel {
+            add(preferences.value.pinned ? "取消固定浮窗" : "固定浮窗", #selector(togglePin), enabled: isEnabled)
+        }
         add("收回临时显示的图标", #selector(returnFromMenu), enabled: !temporaryIDs.isEmpty)
         menu.addItem(.separator())
         add("偏好设置…", #selector(openSettings))
@@ -174,6 +212,7 @@ final class AppModel: NSObject, ObservableObject {
         entry?.button?.performClick(nil)
         entry?.menu = nil
     }
+    @objc private func togglePin() { setPinned(!preferences.value.pinned) }
     @objc private func toggleEnabled() { isEnabled ? disable() : enable() }
     @objc private func toggleFromMenu() { toggle() }
     @objc private func openSettings() { showSettings() }
@@ -203,11 +242,13 @@ final class AppModel: NSObject, ObservableObject {
         preferences.value.hasCompletedSetup = true
         updateDividers()
         refresh()
-        if permissions.accessibility && restoreSaved {
-            Task {
-                try? await Task.sleep(for: .milliseconds(650))
+        if preferences.value.mode == .panel && preferences.value.pinned { showPanel() }
+        if permissions.accessibility && restoreSaved && !busy {
+            restoreTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+                guard let self, self.isEnabled, !self.busy, self.temporaryIDs.isEmpty else { return }
                 self.refresh()
-                await applySavedLayout()
+                await self.applySavedLayout()
             }
         }
     }
@@ -224,6 +265,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func disable() {
+        restoreTask?.cancel()
+        hoverTask?.cancel(); hoverTask = nil
         defaultLayoutTask?.cancel()
         defaultLayoutTask = nil
         panel?.close()
@@ -256,19 +299,27 @@ final class AppModel: NSObject, ObservableObject {
         message = "已恢复全部图标显示。重新启用后，可以再次配置收纳布局。"
     }
 
+    private func showPanel() {
+        if panel == nil { panel = PanelController(model: self) }
+        resolveHostedWindows()
+        let y = dividerFrame(entry)?.minY
+        panelMenuBarY = y
+        if let y, let previous = items.first?.frame.minY, abs(y - previous) > 4 { refresh() }
+        panel?.show(anchor: entryAnchor)
+        if preferences.value.capturesMenuBarImages {
+            Task { [weak self] in
+                guard let self, self.isPanelVisible else { return }
+                await self.capture.update(self.panelItems, live: true)
+            }
+        }
+    }
+
     func toggle() {
+        guard !busy else { return }
         if !isEnabled { showSettings(); return }
         if preferences.value.mode == .panel {
-            if panel == nil { panel = PanelController(model: self) }
-            if panel?.isVisible == true { panel?.close() }
-            else {
-                refresh()
-                panel?.show(anchor: entryAnchor)
-                if preferences.value.capturesMenuBarImages {
-                    capture.invalidate()
-                    Task { await capture.update(panelItems) }
-                }
-            }
+            if isPanelVisible { panel?.close() }
+            else { showPanel() }
         } else {
             isExpanded.toggle()
             isEditingLayout = false
@@ -293,6 +344,10 @@ final class AppModel: NSObject, ObservableObject {
         let width = min(10_000, max(3_000, desktop.width * 2 + 2_000))
         let hiddenLength: CGFloat = reveal ? 22 : width
         let alwaysLength: CGFloat = reviewPreview || isEditingLayout ? 22 : width
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        NSAnimationContext.current.allowsImplicitAnimation = false
+        defer { NSAnimationContext.endGrouping() }
         if let hidden, hidden.length != hiddenLength { hidden.length = hiddenLength; dividerResizeCount += 1 }
         if let always, always.length != alwaysLength { always.length = alwaysLength; dividerResizeCount += 1 }
         if hidden?.button?.imagePosition != .imageRight { hidden?.button?.imagePosition = .imageRight }
@@ -312,21 +367,50 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func configureShortcut() {
-        let prefs = preferences.value
-        let token = "\(prefs.shortcutKey):\(prefs.shortcutModifiers)"
-        guard token != lastShortcut else { return }
-        if shortcut.register(key: prefs.shortcutKey, modifiers: prefs.shortcutModifiers) { lastShortcut = token }
-        else { message = "快捷键被其他应用占用，请在常规设置中更换。" }
+        let failed = shortcut.register(preferences.value)
+        if !failed.isEmpty {
+            let names = failed.map { id in items.first(where: { $0.id == id }).map(name(of:)) ?? id }
+            message = "快捷键已被占用，请重新设置：" + names.joined(separator: "、")
+        }
+    }
+
+    func setShortcut(_ shortcut: ItemShortcut?, for id: String? = nil) {
+        var next = preferences.value
+        var bindings = next.itemShortcuts ?? [:]
+        if let shortcut {
+            let duplicate = bindings.contains { $0.key != id && $0.value.key == shortcut.key && $0.value.modifiers == shortcut.modifiers }
+            if duplicate || (id != nil && shortcut.key == next.shortcutKey && shortcut.modifiers == next.shortcutModifiers) {
+                message = "这个快捷键已经分配给其他操作，请换一个组合。"
+                return
+            }
+        }
+        if let id {
+            bindings[id] = shortcut
+            next.itemShortcuts = bindings
+        } else if let shortcut {
+            next.shortcutKey = shortcut.key
+            next.shortcutModifiers = shortcut.modifiers
+        }
+        preferences.value = next
     }
 
     private func preferencesChanged() {
         let old = lastAppliedPreferences, new = preferences.value
         lastAppliedPreferences = new
-        if old.shortcutKey != new.shortcutKey || old.shortcutModifiers != new.shortcutModifiers { configureShortcut() }
+        if old.shortcutKey != new.shortcutKey || old.shortcutModifiers != new.shortcutModifiers || old.itemShortcuts != new.itemShortcuts { configureShortcut() }
         if old.icon != new.icon || old.mode != new.mode { updateEntryIcon() }
         if old.mode != new.mode || old.hasReviewedInitialLayout != new.hasReviewedInitialLayout {
             if isEnabled { updateDividers() }
             if new.mode == .fold { panel?.close() }
+        }
+        if old.mode != new.mode || old.pinned != new.pinned {
+            if isEnabled && new.mode == .panel && new.pinned && !isPanelVisible { showPanel() }
+        }
+        if isPanelVisible { panel?.relayout() }
+        if old.autoRehide != new.autoRehide || old.temporaryRevealDelay != new.temporaryRevealDelay {
+            for id in temporaryIDs {
+                if new.autoRehide { scheduleReturn(id) } else { returnTasks.removeValue(forKey: id)?.cancel() }
+            }
         }
         if old.panelTheme != new.panelTheme { panel?.updateTheme() }
         if old.mode != new.mode || old.collapseDelay != new.collapseDelay { scheduleCollapse() }
@@ -341,25 +425,47 @@ final class AppModel: NSObject, ObservableObject {
         collapseTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            if self.hasOpenSystemMenu() { self.scheduleCollapse(); return }
+            if self.ignoresLayoutClicks || self.hasOpenSystemMenu() { self.scheduleCollapse(); return }
             self.isExpanded = false
             self.updateDividers()
         }
     }
 
+    private func inMenuBar() -> Bool {
+        let point = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return false }
+        return point.y >= screen.frame.maxY - max(NSStatusBar.system.thickness, screen.safeAreaInsets.top)
+    }
+
+    private func isBlankMenuBar() -> Bool {
+        guard inMenuBar(), permissions.accessibility, let point = CGEvent(source: nil)?.location else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.04)
+        var hit: AXUIElement?
+        var role: CFTypeRef?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementCopyAttributeValue(hit, kAXRoleAttribute as CFString, &role) == .success else { return false }
+        return role as? String == kAXMenuBarRole
+    }
+
     private func handleHover() {
-        guard preferences.value.hoverToShow, isEnabled, panel?.isVisible != true,
-              let rect = entryAnchor else { return }
-        if rect.contains(NSEvent.mouseLocation) {
-            guard hoverTask == nil else { return }
-            hoverTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, let self else { return }
-                self.hoverTask = nil
-                guard rect.contains(NSEvent.mouseLocation) else { return }
-                if self.preferences.value.mode == .panel || !self.isExpanded { self.toggle() }
-            }
-        } else { hoverTask?.cancel(); hoverTask = nil }
+        let prefs = preferences.value
+        guard isEnabled, !ignoresLayoutClicks, !isPanelVisible, prefs.hoverToShow || prefs.blankTrigger == .hover,
+              prefs.mode == .panel || !isExpanded, inMenuBar() else {
+            hoverTask?.cancel(); hoverTask = nil; return
+        }
+        let onEntry = prefs.hoverToShow && entryAnchor?.contains(NSEvent.mouseLocation) == true
+        guard onEntry || prefs.blankTrigger == .hover else { hoverTask?.cancel(); hoverTask = nil; return }
+        guard hoverTask == nil else { return }
+        hoverTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(onEntry ? 350 : 500)) } catch { return }
+            guard let self else { return }
+            self.hoverTask = nil
+            guard self.isEnabled, !self.isPanelVisible, !self.protectsPanel,
+                  self.preferences.value.mode == .panel || !self.isExpanded else { return }
+            if (self.preferences.value.hoverToShow && self.entryAnchor?.contains(NSEvent.mouseLocation) == true) ||
+                (self.preferences.value.blankTrigger == .hover && self.isBlankMenuBar()) { self.toggle() }
+        }
     }
 
     private var ownWindowIDs: Set<CGWindowID> {
@@ -402,7 +508,9 @@ final class AppModel: NSObject, ObservableObject {
         let grouped = Dictionary(grouping: matches, by: { Int($0.1.minY.rounded()) })
         let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
         let mouseY = mouseScreen.map { Int((NSScreen.screens[0].frame.maxY - $0.frame.maxY).rounded()) }
-        let preferredY = transactionMenuBarY.map { Int($0.rounded()) } ?? mouseY
+        let temporaryY = temporaryIDs.isEmpty ? nil : items.first?.frame.minY
+        let interactionY = transactionMenuBarY ?? panelMenuBarY ?? settingsMenuBarY ?? temporaryY
+        let preferredY = interactionY.map { Int($0.rounded()) } ?? mouseY
         let selected: [(CGWindowID, CGRect)]
         if let preferredY {
             // Wait for this scene to settle; falling back to another display
@@ -434,7 +542,24 @@ final class AppModel: NSObject, ObservableObject {
     func refresh() {
         guard !busy else { return }
         permissions.refresh()
+        let screenChanged = pendingScreenChange
+        if screenChanged {
+            pendingScreenChange = false
+            panelMenuBarY = nil
+            settingsMenuBarY = nil
+            scanner.invalidate()
+            if isEnabled { updateDividers() }
+        }
         resolveHostedWindows()
+        if isEnabled && permissions.screenRecording && !layoutTargetsReady {
+            if missingEntrySince == nil { missingEntrySince = Date() }
+            if !promptedForEntry, let since = missingEntrySince, Date().timeIntervalSince(since) > 6,
+               !NSScreen.screens.contains(where: { $0.frame.maxY == $0.visibleFrame.maxY && $0.frame.contains(NSEvent.mouseLocation) }) {
+                promptedForEntry = true
+                message = "系统暂未显示小栏入口或分界线。请前往系统设置 → 菜单栏，检查「允许在菜单栏显示」中的 BarNest。若已开启，可关闭再开启，然后刷新图标。"
+                if !isSettingsVisible { selection = .layout; showSettings(refreshAfterOpening: false) }
+            }
+        } else { missingEntrySince = nil }
         if let flag = CommandLine.arguments.firstIndex(of: "--runtime-report"), CommandLine.arguments.count > flag + 1 {
             let statuses = [("entry", entry), ("hidden", hidden), ("always", always)].map { name, item -> [String: Any] in
                 ["name": name, "number": item?.button?.window?.windowNumber ?? -999,
@@ -454,14 +579,22 @@ final class AppModel: NSObject, ObservableObject {
         let y = dividerFrame(entry)?.minY ?? CGDisplayBounds(CGMainDisplayID()).minY
         let scanned = scanner.scan(excluding: ownWindowIDs, menuBarY: y)
         layoutScanCount += 1
-        if !items.hasSamePresentation(as: scanned) { items = scanned }
+        let changed = !items.hasSamePresentation(as: scanned)
+        if changed { items = scanned }
         preferences.migrateStateIDs(items)
+        if isPanelVisible {
+            if screenChanged { panelMenuBarY = dividerFrame(entry)?.minY; panel?.reanchor(entryAnchor) }
+            else if changed { panel?.relayout() }
+        }
         scheduleNewItemCollection()
         menuActivity.prune()
         for pid in Set(items.map { $0.sourcePID ?? $0.ownerPID }) { menuActivity.watch(pid) }
         guard preferences.value.capturesMenuBarImages else { return }
         if panel?.isVisible == true {
-            Task { await capture.update(panelItems) }
+            Task { [weak self] in
+                guard let self, self.isPanelVisible, !self.busy else { return }
+                await self.capture.update(self.panelItems, live: true)
+            }
         } else if settingsWindow?.isVisible == true && selection == .layout {
             Task { await capture.update(items) }
         }
@@ -580,8 +713,6 @@ final class AppModel: NSObject, ObservableObject {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { failures = ["操作已取消"]; return failures }
         }
         guard !hasOpenSystemMenu() else { failures = ["请先关闭正在使用的菜单"]; return failures }
-        events.beginMovementBatch()
-        defer { events.endMovementBatch() }
         let ordered = preferences.ordered(items, id: \.id)
         let candidates = ItemGroup.allCases.flatMap { group in ordered.filter { assignments[$0.id] == group && succeeded[$0.id] == nil } }
         for (index, item) in candidates.enumerated() {
@@ -594,7 +725,14 @@ final class AppModel: NSObject, ObservableObject {
                 continue
             }
             // Do not disturb an app menu opened by the user during a long batch.
-            if hasOpenSystemMenu() { failures.append("请关闭菜单后重试剩余图标"); break }
+            if hasOpenSystemMenu() {
+                // AppKit can briefly keep a drag surface or a released button in the session.
+                for _ in 0..<10 {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+                    if !hasOpenSystemMenu() { break }
+                }
+                if hasOpenSystemMenu() || Task.isCancelled { failures.append("请关闭菜单后重试剩余图标"); break }
+            }
             layoutProgress = "正在调整 \(index + 1) / \(candidates.count)"
             guard MenuBarScanner.frame(of: item.windowID) != nil else { failures.append(name(of: item)); continue }
             do {
@@ -606,6 +744,7 @@ final class AppModel: NSObject, ObservableObject {
                     }
                     try await events.move(item, beside: target, toLeft: true, acceptingPosition: forceReorder ? nil : accepts)
                     try await Task.sleep(for: .milliseconds(150))
+                    guard physicalGroup(of: item) == desired else { failures.append(name(of: item)); continue }
                 }
                 succeeded[item.id] = desired
             } catch { failures.append("\(name(of: item))（\(error.localizedDescription)）") }
@@ -632,8 +771,8 @@ final class AppModel: NSObject, ObservableObject {
         temporaryIDs.remove(id)
     }
 
-    func recordTemporaryReveal(_ id: String, returningTo window: CGWindowID, toLeft: Bool = true) {
-        returnLocations[id] = (window, toLeft)
+    func recordTemporaryReveal(_ id: String, returningTo window: CGWindowID) {
+        returnLocations[id] = window
         temporaryIDs.insert(id)
     }
 
@@ -700,29 +839,48 @@ final class AppModel: NSObject, ObservableObject {
         _ = await applyAssignments(preferences.value.groups, forceReorder: reorder)
     }
 
-    func activate(_ item: MenuBarItem, right: Bool = false) async {
-        guard isEnabled, !busy else { return }
-        panel?.close()
+    private func finishInteraction() {
+        layoutInputSettlesAt = Date().addingTimeInterval(0.35)
+        busy = false
+        if pendingScreenChange { refresh() }
+    }
+
+    func activate(_ selected: MenuBarItem, right: Bool = false, revealOnly: Bool = false) async {
+        guard isEnabled, !busy, let item = items.first(where: { $0.id == selected.id }) else { return }
+        if !layoutTargetsReady && group(of: item) != .visible {
+            panelError = "系统菜单栏尚未就绪，请检查系统设置中的菜单栏显示开关。"
+            message = panelError
+            return
+        }
         busy = true
-        defer { busy = false; refresh() }
+        panelError = nil
+        defer {
+            if temporaryIDs.contains(item.id) && preferences.value.autoRehide { scheduleReturn(item.id) }
+            finishInteraction()
+        }
         do {
-            let needsReveal = group(of: item) != .visible
-            if !needsReveal { clearTemporaryReveal(item.id) }
-            if needsReveal && !temporaryIDs.contains(item.id) {
-                guard let entryTarget = boundary(for: .visible), let fallback = boundary(for: group(of: item)) else { return }
-                // Use the right end of the real menu bar. Inserting at the
-                // entry's left edge can land under application menus or a notch.
-                let safeAnchor = items.filter { $0.id != item.id && $0.isMovable && self.physicalGroup(of: $0) == .visible }
-                    .max(by: { $0.frame.maxX < $1.frame.maxX })
-                let target = safeAnchor?.windowID ?? entryTarget
-                let sameGroup = items.filter { group(of: $0) == group(of: item) && $0.frame.minX > item.frame.minX }
-                let returnTarget = sameGroup.min(by: { $0.frame.minX < $1.frame.minX })?.windowID ?? fallback
-                try await events.move(item, beside: target, toLeft: true)
-                recordTemporaryReveal(item.id, returningTo: returnTarget)
+            let saved = group(of: item)
+            let needsReveal = saved != .visible && !(isEditingLayout || (saved == .hidden && isExpanded && preferences.value.mode == .fold))
+            if saved == .visible { clearTemporaryReveal(item.id) }
+            if needsReveal && physicalGroup(of: item) != .visible {
+                guard let target = visibleTarget(excluding: item.id), let fallback = boundary(for: saved) else {
+                    panelError = "正在定位菜单栏，请稍后再试。"; return
+                }
+                let neighbor = items.filter {
+                    $0.id != item.id && !temporaryIDs.contains($0.id) && group(of: $0) == saved && $0.frame.minX > item.frame.minX
+                }.min { $0.frame.minX < $1.frame.minX }
+                try await events.move(item, beside: target, toLeft: true) { frame in
+                    ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.hidden),
+                                         alwaysBoundary: self.dividerFrame(self.always)) == .visible
+                }
+                if preferences.value.groups[item.id] == nil { preferences.value.groups[item.id] = saved }
+                recordTemporaryReveal(item.id, returningTo: neighbor?.windowID ?? fallback)
             }
-            try await events.click(item, right: right)
-            if needsReveal && preferences.value.autoRehide { scheduleReturn(item.id) }
-        } catch { message = error.localizedDescription; showSettings() }
+            if !revealOnly { try await events.click(item, right: right) }
+        } catch {
+            panelError = error.localizedDescription
+            message = error.localizedDescription
+        }
     }
 
     func scheduleReturn(_ id: String, retry: Int = 0) {
@@ -732,7 +890,7 @@ final class AppModel: NSObject, ObservableObject {
             do { try await Task.sleep(for: .seconds(delay)) }
             catch { return }
             guard let self, !Task.isCancelled else { return }
-            if self.busy || self.hasOpenSystemMenu() { self.scheduleReturn(id, retry: 1); return }
+            if self.protectsPanel { self.scheduleReturn(id, retry: 1); return }
             await self.returnItem(id)
         }
     }
@@ -741,17 +899,28 @@ final class AppModel: NSObject, ObservableObject {
     }
     private func returnItem(_ id: String) async {
         guard !busy, temporaryIDs.contains(id) else { return }
+        if hasOpenSystemMenu() { scheduleReturn(id, retry: 1); return }
         guard let item = items.first(where: { $0.id == id }), group(of: item) != .visible else {
             clearTemporaryReveal(id)
             return
         }
-        let location = returnLocations[id]
-        let target = location.flatMap { MenuBarScanner.frame(of: $0.0) == nil ? nil : $0.0 } ?? boundary(for: group(of: item))
-        guard let target else { return }
+        let saved = group(of: item)
+        if physicalGroup(of: item) == saved { clearTemporaryReveal(id); return }
+        // A former neighbour may now be visible, temporarily revealed, or on another display.
+        let neighbor = returnLocations[id].flatMap { location in
+            items.first { $0.windowID == location && !temporaryIDs.contains($0.id) && physicalGroup(of: $0) == saved }
+        }
+        guard let target = neighbor?.windowID ?? boundary(for: saved) else {
+            if preferences.value.autoRehide { scheduleReturn(id, retry: 1) }
+            return
+        }
         busy = true
-        defer { busy = false; refresh() }
+        defer { finishInteraction() }
         do {
-            try await events.move(item, beside: target, toLeft: true)
+            try await events.move(item, beside: target, toLeft: true) { frame in
+                ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.hidden),
+                                     alwaysBoundary: self.dividerFrame(self.always)) == saved
+            }
             clearTemporaryReveal(id)
         } catch { message = "临时图标归位失败：\(error.localizedDescription)" }
     }
@@ -767,7 +936,7 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    func showSettings() {
+    func showSettings(refreshAfterOpening: Bool = true) {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 650),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -779,17 +948,20 @@ final class AppModel: NSObject, ObservableObject {
             window.center()
             settingsWindow = window
             NotificationCenter.default.publisher(for: NSWindow.willCloseNotification, object: window)
-                .sink { [weak self] _ in self?.setEditing(false) }.store(in: &subscriptions)
+                .sink { [weak self] _ in self?.settingsMenuBarY = nil; self?.setEditing(false) }.store(in: &subscriptions)
         }
+        settingsMenuBarY = dividerFrame(entry)?.minY
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
-        refresh()
+        if refreshAfterOpening { refresh() }
     }
 
     func stop() {
         disable()
         refreshTimer?.invalidate()
         shortcut.stop()
+        displayTask?.cancel()
+        if let blankMonitor { NSEvent.removeMonitor(blankMonitor) }
         menuActivity.stop()
         hoverTask?.cancel()
         if let hoverMonitor { NSEvent.removeMonitor(hoverMonitor) }

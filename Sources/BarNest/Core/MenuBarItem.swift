@@ -138,12 +138,19 @@ final class MenuBarScanner {
     private var knownSources: [CGWindowID: Source] = [:]
     private var lastNativeFrames: [CGWindowID: CGRect] = [:]
     private var statePositions: [StateMetric: CGFloat] = [:]
+    private var stateReadInFlight = false
     private var lastStateRead = Date.distantPast
 
     private func preferredStatePositions() -> [StateMetric: CGFloat] {
-        if Date().timeIntervalSince(lastStateRead) >= 10 {
-            statePositions = StateMetric.preferredPositions()
-            lastStateRead = Date()
+        if !stateReadInFlight && Date().timeIntervalSince(lastStateRead) >= 10 {
+            stateReadInFlight = true
+            Task { [weak self] in
+                let positions = await Task.detached(priority: .utility) { StateMetric.preferredPositions() }.value
+                guard let self else { return }
+                if !positions.isEmpty { self.statePositions = positions }
+                self.lastStateRead = Date()
+                self.stateReadInFlight = false
+            }
         }
         return statePositions
     }

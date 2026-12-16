@@ -51,6 +51,24 @@ enum EntryIcon: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct ItemShortcut: Codable, Equatable {
+    var key: UInt32
+    var modifiers: UInt32
+    var revealOnly = false
+}
+
+enum BlankTrigger: String, Codable, CaseIterable {
+    case off, click, doubleClick, hover
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .click: return "单击"
+        case .doubleClick: return "双击"
+        case .hover: return "悬停 0.5 秒"
+        }
+    }
+}
+
 struct StoredPreferences: Codable, Equatable {
     var mode: DisplayMode = .panel
     var icon: EntryIcon = .tray
@@ -59,6 +77,14 @@ struct StoredPreferences: Codable, Equatable {
     var autoRehide: Bool = true
     var hoverToShow: Bool = false
     var closeOnOutsideClick: Bool = true
+    var compactPanel: Bool?
+    var panelPinned: Bool?
+    var closeOnExit: Bool?
+    var blankTrigger: BlankTrigger?
+    var entryShowsMenu: Bool?
+    var itemShortcuts: [String: ItemShortcut]?
+    var usesStrip: Bool { compactPanel ?? true }
+    var pinned: Bool { panelPinned == true }
     var panelColumns: Int = 8
     var panelIconSize: Double = 26
     var panelShowsNames: Bool = true
@@ -118,6 +144,10 @@ final class Preferences: ObservableObject {
             }
             if let alias = next.aliases.removeValue(forKey: old) {
                 if next.aliases[item.id] == nil { next.aliases[item.id] = alias }; changed = true
+            }
+            if let shortcut = next.itemShortcuts?.removeValue(forKey: old) {
+                if next.itemShortcuts?[item.id] == nil { next.itemShortcuts?[item.id] = shortcut }
+                changed = true
             }
             if let index = next.order.firstIndex(of: old) {
                 if next.order.contains(item.id) { next.order.remove(at: index) } else { next.order[index] = item.id }

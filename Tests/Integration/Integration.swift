@@ -65,6 +65,10 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
                   "privacy indicator grouping is rejected without moving a native window")
         if CommandLine.arguments.contains("--privacy-only") { return }
         model.message = nil
+        for _ in 0..<15 where model.items.filter({ $0.ownerBundleID == "local.barnest.fixture" }).count < 3 {
+            try await Task.sleep(for: .milliseconds(200))
+            model.rescanLayout()
+        }
         guard let fixture = model.items.first(where: { $0.ownerBundleID == "local.barnest.fixture" || $0.name.contains("BarNestFixture") || $0.title.contains("barnest.fixture") }) else {
             throw IntegrationFailure(label: "test fixture not found")
         }
@@ -73,41 +77,46 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         model.selection = .layout
         model.showSettings()
         let originalFrame = model.settingsFrame
-        let scansBefore = model.layoutScanCount
-        let resizesBefore = model.dividerResizeCount
-        var visibilityLost = false
-        var samples = 0
-        let observer = Task { @MainActor in
-            while !Task.isCancelled {
-                if !model.isSettingsVisible || model.settingsFrame != originalFrame { visibilityLost = true }
-                samples += 1
-                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        if !CommandLine.arguments.contains("--activation-only") {
+            let scansBefore = model.layoutScanCount
+            let resizesBefore = model.dividerResizeCount
+            var visibilityLost = false
+            var samples = 0
+            let observer = Task { @MainActor in
+                while !Task.isCancelled {
+                    if !model.isSettingsVisible || model.settingsFrame != originalFrame { visibilityLost = true }
+                    samples += 1
+                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                }
             }
-        }
-        defer { observer.cancel() }
-        await model.changeGroups(fixtures.map(\.id), to: .hidden)
-        try check(samples > 0 && !visibilityLost, "settings window stays visible at a stable frame throughout batch")
-        try check(model.layoutScanCount - scansBefore == 1, "batch publishes one final scan instead of one scan per icon")
-        try check(model.dividerResizeCount == resizesBefore, "batch does not stretch or collapse menu-bar dividers")
-        try check(fixtures.allSatisfy { model.physicalGroup(of: $0) == .hidden && model.preferences.value.groups[$0.id] == .hidden }, "all selected native icons collected in one batch")
-        model.toggle()
-        try await Task.sleep(for: .milliseconds(150))
-        try check(model.isPanelVisible, "aggregation panel remains available before batch change")
-        await model.changeGroups(fixtures.map(\.id), to: .alwaysHidden)
-        try check(model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == .alwaysHidden }, "synthetic drags keep the panel open when selected icons become always-hidden")
-        await model.changeGroups(fixtures.map(\.id), to: .visible)
-        try check(model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == .visible }, "batch restores all selected icons without closing the panel")
-        for _ in 0..<2 {
-            for group in [ItemGroup.hidden, .alwaysHidden, .visible] {
-                await model.changeGroups(fixtures.map(\.id), to: group)
-                try check(model.message == nil && model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == group }, "repeated batch to \(group.rawValue) keeps the panel and native groups stable")
+            defer { observer.cancel() }
+            await model.changeGroups(fixtures.map(\.id), to: .hidden)
+            try check(samples > 0 && !visibilityLost, "settings window stays visible at a stable frame throughout batch")
+            try check(model.layoutScanCount - scansBefore == 1, "batch publishes one final scan instead of one scan per icon")
+            try check(model.dividerResizeCount == resizesBefore, "batch does not stretch or collapse menu-bar dividers")
+            for item in fixtures where model.physicalGroup(of: item) != .hidden || model.preferences.value.groups[item.id] != .hidden {
+                print("Unexpected placement", item.id, model.physicalGroup(of: item), model.preferences.value.groups[item.id] as Any, MenuBarScanner.frame(of: item.windowID) as Any)
             }
+            try check(fixtures.allSatisfy { model.physicalGroup(of: $0) == .hidden && model.preferences.value.groups[$0.id] == .hidden }, "all selected native icons collected in one batch")
+            model.toggle()
+            try await Task.sleep(for: .milliseconds(150))
+            try check(model.isPanelVisible, "aggregation panel remains available before batch change")
+            await model.changeGroups(fixtures.map(\.id), to: .alwaysHidden)
+            try check(model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == .alwaysHidden }, "synthetic drags keep the panel open when selected icons become always-hidden")
+            await model.changeGroups(fixtures.map(\.id), to: .visible)
+            try check(model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == .visible }, "batch restores all selected icons without closing the panel")
+            for _ in 0..<2 {
+                for group in [ItemGroup.hidden, .alwaysHidden, .visible] {
+                    await model.changeGroups(fixtures.map(\.id), to: group)
+                    try check(model.message == nil && model.isPanelVisible && fixtures.allSatisfy { model.physicalGroup(of: $0) == group }, "repeated batch to \(group.rawValue) keeps the panel and native groups stable")
+                }
+            }
+            observer.cancel()
+            try check(!visibilityLost, "settings remain visible at the same frame throughout all visibility transitions")
+            model.toggle()
+            try check(model.captureSettingsForTesting(to: URL(fileURLWithPath: "/tmp/barnest-layout-qa.png")), "layout renders to a QA artifact")
+            if CommandLine.arguments.contains("--batch-only") { return }
         }
-        observer.cancel()
-        try check(!visibilityLost, "settings remain visible at the same frame throughout all visibility transitions")
-        model.toggle()
-        try check(model.captureSettingsForTesting(to: URL(fileURLWithPath: "/tmp/barnest-layout-qa.png")), "layout renders to a QA artifact")
-        if CommandLine.arguments.contains("--batch-only") { return }
         try check(!model.name(of: fixture).isEmpty, "fixture identified")
         model.message = nil
         model.preferences.value.groups.removeValue(forKey: fixture.id)
@@ -128,17 +137,64 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         try check(model.capturePanelForTesting(to: URL(fileURLWithPath: "/tmp/barnest-panel.png")), "panel rendered to QA artifact")
         try? FileManager.default.removeItem(at: marker)
         try? FileManager.default.removeItem(at: marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-menu-closed"))
-        await model.activate(fixture)
-        try await Task.sleep(for: .milliseconds(300))
+        let initialResizes = model.dividerResizeCount
+        var panelLost = false
+        var pointerLost = false
+        let cursorVisible = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGCursorIsVisible").map {
+            unsafeBitCast($0, to: (@convention(c) () -> Bool).self)
+        }
+        let monitor = Task { @MainActor in
+            while !Task.isCancelled {
+                if !model.isPanelVisible || !model.isSettingsVisible { panelLost = true }
+                if cursorVisible?() == false || !NSScreen.screens.contains(where: { $0.frame.contains(NSEvent.mouseLocation) }) { pointerLost = true }
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+            }
+        }
+        defer { monitor.cancel() }
+        guard let button = NSApp.windows.first(where: { $0.title == "小栏 · 收纳图标" })?.contentView.flatMap({ findButton($0, id: fixture.id) }) else {
+            throw IntegrationFailure(label: "missing native strip button")
+        }
+        button.performClick(nil)
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(75))
+            if !model.busy && FileManager.default.fileExists(atPath: marker.path) { break }
+        }
+        try check(!panelLost && model.isPanelVisible, "opening an icon keeps the panel and settings visible")
+        try check(!pointerLost, "pointer stays visible on a display throughout activation")
         try check(model.temporaryIDs.contains(fixture.id) && model.physicalGroup(of: fixture) == .visible, "panel activation temporarily reveals item")
         try check(FileManager.default.fileExists(atPath: marker.path), "fixture's original native menu opened")
         try await Task.sleep(for: .seconds(3.4))
         let closeMarker = marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-menu-closed")
         try check(model.temporaryIDs.contains(fixture.id) && !FileManager.default.fileExists(atPath: closeMarker.path), "rehide waits while native menu remains open")
         DistributedNotificationCenter.default().postNotificationName(Notification.Name("local.barnest.fixture.closeMenu"), object: nil, userInfo: nil, deliverImmediately: true)
-        try await Task.sleep(for: .seconds(2.8))
+        try Data().write(to: marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-cancel-menu"))
+        for _ in 0..<50 {
+            if !model.temporaryIDs.contains(fixture.id) && !model.busy { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         model.refresh()
         try check(!model.temporaryIDs.contains(fixture.id) && model.physicalGroup(of: fixture) == .hidden, "item returns to its original section after menu closes")
+        try check(!pointerLost && !panelLost && model.isPanelVisible, "pointer and panel survive the open menu and return")
+        try check(model.dividerResizeCount == initialResizes, "activation and return do not resize dividers")
+        try? FileManager.default.removeItem(at: marker)
+        guard let rightButton = NSApp.windows.first(where: { $0.title == "小栏 · 收纳图标" })?.contentView.flatMap({ findButton($0, id: fixture.id) }) else {
+            throw IntegrationFailure(label: "missing right-button target")
+        }
+        let center = NSPoint(x: rightButton.bounds.midX, y: rightButton.bounds.midY)
+        guard let window = rightButton.window, let click = NSEvent.mouseEvent(with: .rightMouseUp, location: rightButton.convert(center, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0) else {
+            throw IntegrationFailure(label: "missing right click target")
+        }
+        rightButton.rightMouseUp(with: click)
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(75))
+            if !model.busy && FileManager.default.fileExists(atPath: marker.path) { break }
+        }
+        try check(model.temporaryIDs.contains(fixture.id) || FileManager.default.fileExists(atPath: marker.path), "right click temporarily reveals the selected icon")
+        try check(!panelLost && !pointerLost, "right button keeps the panel and pointer visible")
+        try check(FileManager.default.fileExists(atPath: marker.path), "right button opens the original menu")
+        try Data().write(to: marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-cancel-menu"))
+        try await Task.sleep(for: .milliseconds(350))
+        monitor.cancel()
         await model.changeGroup(fixture, to: .alwaysHidden)
         try check(model.message == nil && model.physicalGroup(of: fixture) == .alwaysHidden && !model.panelItems.contains(where: { $0.id == fixture.id }), "always-hidden item excluded from panel")
         await model.changeGroup(fixture, to: .visible)
@@ -146,6 +202,13 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         model.recoverAll()
         try check(!model.isEnabled, "pause removes separators and restores menu bar")
         try check(!model.drop([fixture.id], into: .hidden), "paused layout rejects drops")
+    }
+    private func findButton(_ view: NSView, id: String) -> NSButton? {
+        if let button = view as? NSButton, button.identifier?.rawValue == id { return button }
+        for child in view.subviews {
+            if let button = findButton(child, id: id) { return button }
+        }
+        return nil
     }
     func checkFirstReview() async throws {
         try check(model.permissions.accessibility && model.permissions.screenRecording, "first review permissions available")

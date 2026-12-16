@@ -42,6 +42,16 @@ struct LayoutChecks {
         model.commitGroupChanges([chat.id: .visible, work.id: .visible])
         try check(model.panelItems.isEmpty && prefs.value.groups[chat.id] == .visible && prefs.value.groups[work.id] == .visible, "batch manual visibility consistently updates the panel for every selected app")
         try check(model.recommendedGroups()[chat.id] == .visible && model.recommendedGroups()[work.id] == .visible, "recommendations preserve the newly saved manual choices")
+        let custom = ItemShortcut(key: 18, modifiers: 0x1800, revealOnly: true)
+        model.setShortcut(custom, for: chat.id)
+        model.setShortcut(custom, for: work.id)
+        try check(prefs.value.itemShortcuts?[chat.id] == custom && prefs.value.itemShortcuts?[work.id] == nil,
+                  "conflicting per-item shortcuts do not overwrite an existing binding")
+        model.setShortcut(custom)
+        try check(prefs.value.shortcutKey == 11, "toggle shortcut cannot shadow an icon shortcut")
+        try check(Preferences(defaults: defaults).value.itemShortcuts?[chat.id] == custom, "per-item shortcut and reveal-only mode persist")
+        model.setShortcut(nil, for: chat.id)
+        try check(prefs.value.itemShortcuts?.isEmpty == true, "removing a shortcut releases its binding")
         print("\(passed) layout state checks passed; no native status items created or moved.")
     }
 }

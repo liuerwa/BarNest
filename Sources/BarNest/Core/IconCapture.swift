@@ -46,13 +46,21 @@ final class IconCapture: ObservableObject {
         lastAttempts.removeAll()
     }
 
-    func update(_ items: [MenuBarItem]) async {
+    func cancelPending() {
+        if capturing { generation += 1; lastAttempts.removeAll() }
+    }
+
+    func update(_ items: [MenuBarItem], live: Bool = false) async {
         // Check the opt-in before even querying capture authorization. A grant
         // in System Settings must never implicitly enable image capture.
         guard isEnabled, !capturing, hasPermission() else { return }
         let candidates = items.filter(\.isMovable)
         let now = Date()
-        let pending = candidates.filter { capturedWindows[$0.id] != $0.windowID && now.timeIntervalSince(lastAttempts[$0.id] ?? .distantPast) > 30 }
+        let pending = candidates.filter {
+            let age = now.timeIntervalSince(lastAttempts[$0.id] ?? .distantPast)
+            if capturedWindows[$0.id] == $0.windowID { return live && age >= 2 }
+            return capturedWindows[$0.id] != nil || age > 30
+        }
         guard !pending.isEmpty else { return }
         let currentGeneration = generation
         capturing = true

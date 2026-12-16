@@ -16,6 +16,16 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var observers: [NSObjectProtocol] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
         for _ in 0..<3 { addItem() }
+        // A distributed notification on the default run loop can be held until
+        // menu tracking ends. Also accept the harness signal in tracking mode.
+        let signal = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("barnest-fixture-cancel-menu")
+        try? FileManager.default.removeItem(at: signal)
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard FileManager.default.fileExists(atPath: signal.path) else { return }
+            try? FileManager.default.removeItem(at: signal)
+            MainActor.assumeIsolated { for item in self?.items ?? [] { item.menu?.cancelTracking() } }
+        }
+        RunLoop.main.add(timer, forMode: .common)
         observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("local.barnest.fixture.closeMenu"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 for item in self?.items ?? [] { item.menu?.cancelTracking() }

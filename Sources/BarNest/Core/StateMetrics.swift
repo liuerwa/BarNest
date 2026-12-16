@@ -30,6 +30,9 @@ enum StateMetric: String, CaseIterable {
         reader.standardOutput = output
         reader.standardError = FileHandle.nullDevice
         guard (try? reader.run()) != nil else { return [:] }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+            if reader.isRunning { reader.terminate() }
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         reader.waitUntilExit()
         guard reader.terminationStatus == 0,

@@ -13,6 +13,8 @@ final class PanelController {
     private var outsideMonitor: Any?
     private var localMonitor: Any?
     private var anchor: CGRect?
+    private var leaveTask: Task<Void, Never>?
+    private var moveMonitor: Any?
     var isVisible: Bool { window?.isVisible == true }
     init(model: AppModel) { self.model = model }
 
@@ -24,6 +26,8 @@ final class PanelController {
             panel.title = "小栏 · 收纳图标"
             panel.isFloatingPanel = true
             panel.level = .floating
+            panel.animationBehavior = .none
+            panel.becomesKeyOnlyIfNeeded = true
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             panel.isOpaque = false
             panel.backgroundColor = .clear
@@ -34,21 +38,38 @@ final class PanelController {
             window = panel
         }
         updateTheme()
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor.map { CGPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation) }) ?? NSScreen.main
+        relayout()
+        if model.preferences.value.usesStrip { window?.orderFrontRegardless() }
+        else { window?.makeKeyAndOrderFront(nil) }
+        installMonitors()
+    }
+
+    func reanchor(_ rect: CGRect?) {
+        anchor = rect
+        relayout()
+    }
+
+    func relayout() {
+        guard let model else { return }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(self.anchor.map { CGPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation) }) ?? NSScreen.main
         let available = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1000, height: 700)
         let count = model.panelItems.count
         let cols = min(model.preferences.value.panelColumns, max(3, count))
         let cellWidth = max(58, model.preferences.value.panelIconSize + 32)
-        let width = min(available.width - 24, max(330, Double(cols) * cellWidth + 36))
+        var width: CGFloat = min(available.width - 24, max(330, CGFloat(cols) * CGFloat(cellWidth) + 36))
         let rowHeight = model.preferences.value.panelShowsNames ? 72.0 : 52.0
         let rows = ceil(Double(max(1, count)) / Double(cols))
-        let height = min(available.height - 36, min(420, max(190, rows * rowHeight + 134)))
-        let anchor = anchor ?? CGRect(x: available.maxX - 90, y: available.maxY, width: 28, height: 28)
+        var height: CGFloat = min(available.height - 36, min(420, max(190, CGFloat(rows * rowHeight + 134))))
+        if model.preferences.value.usesStrip {
+            let content = model.panelItems.reduce(CGFloat(0)) { $0 + StripMetrics.width($1, model.preferences.value) }
+            width = min(available.width - 24, (count == 0 ? 160 : content) + 52)
+            height = StripMetrics.height(model.preferences.value)
+        }
+        let anchor = self.anchor ?? CGRect(x: available.maxX - 90, y: available.maxY, width: 28, height: 28)
         let x = max(available.minX + 12, min(anchor.midX - width / 2, available.maxX - width - 12))
-        let y = max(available.minY + 12, anchor.minY - height - 8)
-        window?.setFrame(CGRect(x: x, y: y, width: width, height: height), display: false)
-        window?.makeKeyAndOrderFront(nil)
-        installMonitors()
+        let y = max(available.minY + 12, min(available.maxY, anchor.minY) - height - 5)
+        let frame = CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
+        if window?.frame != frame { window?.setFrame(frame, display: true, animate: false) }
     }
 
     func updateTheme() {
@@ -68,7 +89,10 @@ final class PanelController {
     }
 
     func close() {
+        leaveTask?.cancel(); leaveTask = nil
+        if let moveMonitor { NSEvent.removeMonitor(moveMonitor); self.moveMonitor = nil }
         window?.orderOut(nil)
+        model?.panelDidClose()
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor); self.outsideMonitor = nil }
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
     }
@@ -76,26 +100,134 @@ final class PanelController {
     private func installMonitors() {
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        moveMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.checkExit() }
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard !MenuBarEvents.isOwn(event.cgEvent) else { return }
-            Task { @MainActor in
-                guard self?.model?.ignoresLayoutClicks != true else { return }
-                self?.outsideClick()
-            }
+            self?.outsideClick()
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard !MenuBarEvents.isOwn(event.cgEvent) else { return event }
             if event.type == .keyDown && event.keyCode == 53 { self?.close(); return nil }
-            if event.type != .keyDown, self?.model?.ignoresLayoutClicks != true { self?.outsideClick() }
+            if event.type != .keyDown, event.window !== self?.window { self?.outsideClick() }
             return event
         }
     }
 
+    private var inside: Bool {
+        let point = NSEvent.mouseLocation
+        return window?.frame.insetBy(dx: -2, dy: -6).contains(point) == true || anchor?.contains(point) == true
+    }
+
+    private func checkExit() {
+        guard let model, model.preferences.value.closeOnExit == true, !model.preferences.value.pinned, !inside else {
+            leaveTask?.cancel(); leaveTask = nil; return
+        }
+        guard leaveTask == nil else { return }
+        leaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            guard let self, let model = self.model else { return }
+            self.leaveTask = nil
+            guard !self.inside, !model.preferences.value.pinned, model.preferences.value.closeOnExit == true,
+                  !model.protectsPanel else { return }
+            self.close()
+        }
+    }
+
     private func outsideClick() {
-        guard model?.preferences.value.closeOnOutsideClick == true else { return }
-        let location = NSEvent.mouseLocation
-        if window?.frame.contains(location) == true || anchor?.contains(location) == true { return }
+        guard let model, !model.preferences.value.pinned, model.preferences.value.closeOnOutsideClick,
+              !inside, !model.ignoresLayoutClicks, !model.menuIsTracking else { return }
         close()
+    }
+}
+
+private enum StripMetrics {
+    static func height(_ prefs: StoredPreferences) -> CGFloat { max(38, prefs.panelIconSize + 14) }
+    static func width(_ item: MenuBarItem, _ prefs: StoredPreferences) -> CGFloat {
+        let icon = prefs.panelIconSize
+        let ratio = item.frame.width / max(1, item.frame.height)
+        return (prefs.capturesMenuBarImages ? min(144, max(icon, ratio * icon)) : icon) + 10
+    }
+}
+
+private struct StripButton: NSViewRepresentable {
+    final class NativeButton: NSButton {
+        var activate: ((Bool) -> Void)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc func clickIcon() { activate?(NSApp.currentEvent?.modifierFlags.contains(.control) == true) }
+        override func rightMouseDown(with event: NSEvent) { }
+        override func rightMouseUp(with event: NSEvent) {
+            if isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) { activate?(true) }
+        }
+    }
+    let id: String
+    let title: String
+    let enabled: Bool
+    let activate: (Bool) -> Void
+    func makeNSView(context: Context) -> NativeButton {
+        let button = NativeButton()
+        button.isBordered = false
+        button.title = ""
+        button.target = button
+        button.action = #selector(NativeButton.clickIcon)
+        button.focusRingType = .none
+        return button
+    }
+    func updateNSView(_ button: NativeButton, context: Context) {
+        button.identifier = NSUserInterfaceItemIdentifier(id)
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.isEnabled = enabled
+        button.activate = activate
+    }
+}
+
+private struct StripItem: View {
+    @ObservedObject var model: AppModel
+    let item: MenuBarItem
+    @State private var hovered = false
+    var body: some View {
+        let prefs = model.preferences.value
+        let width = StripMetrics.width(item, prefs)
+        ZStack {
+            if prefs.capturesMenuBarImages, let image = model.capture.images[item.id] {
+                Image(nsImage: image).resizable().scaledToFit().frame(width: width - 8, height: prefs.panelIconSize)
+            } else {
+                ItemIcon(model: model, item: item, size: prefs.panelIconSize)
+            }
+            StripButton(id: item.id, title: model.name(of: item), enabled: !model.busy) { right in
+                Task { await model.activate(item, right: right) }
+            }
+        }
+        .frame(width: width, height: StripMetrics.height(prefs) - 8)
+        .background(Color.primary.opacity(hovered ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct CompactPanel: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.panelItems.isEmpty {
+                Button("还没有收纳图标 · 布局") { model.selection = .layout; model.showSettings() }
+                    .buttonStyle(.link).frame(maxWidth: .infinity)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(model.panelItems) { item in StripItem(model: model, item: item) }
+                    }
+                }
+            }
+            Divider().frame(height: 18)
+            Button { model.setPinned(!model.preferences.value.pinned) } label: {
+                Image(systemName: model.panelError != nil ? "exclamationmark.triangle" : model.preferences.value.pinned ? "pin.fill" : "pin")
+                    .foregroundStyle(model.panelError != nil ? Color.orange : model.preferences.value.pinned ? Color.accentColor : Color.secondary)
+                    .frame(width: 22, height: 26)
+            }.buttonStyle(.plain).help(model.panelError ?? (model.preferences.value.pinned ? "取消固定" : "固定浮窗"))
+        }.padding(.horizontal, 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false))
     }
 }
 
@@ -107,6 +239,10 @@ private struct IconPanelView: View {
         model.panelItems.filter { search.isEmpty || model.name(of: $0).localizedCaseInsensitiveContains(search) }
     }
     var body: some View {
+        if model.preferences.value.usesStrip { CompactPanel(model: model) }
+        else { grid }
+    }
+    private var grid: some View {
         VStack(spacing: 12) {
             HStack {
                 Image(systemName: "tray.fill").foregroundStyle(Color.nestAccent)
@@ -119,6 +255,7 @@ private struct IconPanelView: View {
                 Button { close() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).padding(.leading, 5)
             }
+            if let error = model.panelError { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(1).help(error) }
             TextField("搜索收纳的图标", text: $search).textFieldStyle(.roundedBorder).font(.system(size: 11))
             if filtered.isEmpty {
                 VStack(spacing: 8) {

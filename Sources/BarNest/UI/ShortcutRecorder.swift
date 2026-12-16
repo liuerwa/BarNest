@@ -14,7 +14,7 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
     func updateNSView(_ button: RecorderButton, context: Context) {
         button.onChange = onChange
-        button.savedTitle = GlobalShortcut.label(key: key, modifiers: modifiers)
+        button.savedTitle = modifiers == 0 ? "录制快捷键" : GlobalShortcut.label(key: key, modifiers: modifiers)
         if !button.recording { button.title = button.savedTitle }
     }
 }

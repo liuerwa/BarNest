@@ -4,8 +4,8 @@ import ApplicationServices
 @MainActor
 final class MenuActivityMonitor {
     private var observers: [pid_t: (AXObserver, AXUIElement)] = [:]
-    private var openCounts: [pid_t: Int] = [:]
-    var isMenuOpen: Bool { openCounts.values.contains { $0 > 0 } }
+    private var openMenus: [pid_t: [AXUIElement]] = [:]
+    var isMenuOpen: Bool { openMenus.values.contains { !$0.isEmpty } }
 
     func watch(_ pid: pid_t) {
         guard AXIsProcessTrusted(), observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier else { return }
@@ -17,9 +17,11 @@ final class MenuActivityMonitor {
                 var pid: pid_t = 0
                 guard AXUIElementGetPid(element, &pid) == .success else { return }
                 if notification as String == kAXMenuOpenedNotification {
-                    monitor.openCounts[pid, default: 0] += 1
+                    if monitor.openMenus[pid]?.contains(where: { CFEqual($0, element) }) != true {
+                        monitor.openMenus[pid, default: []].append(element)
+                    }
                 } else {
-                    monitor.openCounts[pid] = max(0, monitor.openCounts[pid, default: 0] - 1)
+                    monitor.openMenus[pid]?.removeAll { CFEqual($0, element) }
                 }
             }
         }, &observer)
@@ -29,7 +31,7 @@ final class MenuActivityMonitor {
         let context = Unmanaged.passUnretained(self).toOpaque()
         let opened = AXObserverAddNotification(observer, root, kAXMenuOpenedNotification as CFString, context)
         let closed = AXObserverAddNotification(observer, root, kAXMenuClosedNotification as CFString, context)
-        guard opened == .success || closed == .success else { return }
+        guard opened == .success && closed == .success else { return }
         observers[pid] = (observer, root)
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
@@ -40,7 +42,7 @@ final class MenuActivityMonitor {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
         observers.removeAll()
-        openCounts.removeAll()
+        openMenus.removeAll()
     }
     func prune() {
         let running = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
@@ -50,7 +52,7 @@ final class MenuActivityMonitor {
                 AXObserverRemoveNotification(observer, root, kAXMenuClosedNotification as CFString)
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
             }
-            openCounts.removeValue(forKey: pid)
+            openMenus.removeValue(forKey: pid)
         }
     }
 

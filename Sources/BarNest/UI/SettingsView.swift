@@ -30,7 +30,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .general: return "收好不常用的图标，把空间留给专注。"
-        case .layout: return "把每个图标，放在适合它的位置。"
+        case .layout: return "拖动图标排序，或为常用应用设置独立快捷键。"
         case .appearance: return "从入口到浮窗，按你的习惯来。"
         case .permissions: return "只在需要时授权，所有操作都留在本机。"
         case .about: return "一个轻巧、透明、属于自己的菜单栏工具。"
@@ -158,39 +158,23 @@ private struct GeneralSettings: View {
     @ObservedObject var model: AppModel
     var body: some View {
         VStack(spacing: 16) {
-            HStack(spacing: 18) {
-                Image(systemName: "tray.fill").font(.system(size: 38)).foregroundStyle(.white)
-                    .frame(width: 76, height: 76).background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 20))
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("让菜单栏，留一点空白。").font(.system(size: 21, weight: .semibold)).foregroundStyle(.white)
-                    Text("常用的留在眼前，其余的妥帖收好。")
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.8))
+            NestCard(title: "启动与显示") {
+                Picker("模式选择", selection: model.binding(\.mode)) {
+                    Text("普通模式").tag(DisplayMode.fold)
+                    Text("聚合模式").tag(DisplayMode.panel)
+                }.pickerStyle(.segmented)
+                Text(model.preferences.value.mode == .fold ? "在系统菜单栏展开收纳图标。始终隐藏的图标不会展开。" : "在菜单栏下方展开独立工具条，左键或右键打开应用菜单。")
+                    .foregroundStyle(.secondary).font(.caption)
+                Toggle("登录 Mac 时自动启动小栏", isOn: Binding(get: { model.permissions.loginEnabled }, set: { model.permissions.setLoginEnabled($0) }))
+                Picker("左键点击小栏图标", selection: Binding(get: { model.preferences.value.entryShowsMenu == true }, set: { model.preferences.value.entryShowsMenu = $0 })) {
+                    Text("展开或收起").tag(false)
+                    Text("显示小栏菜单").tag(true)
                 }
-                Spacer(minLength: 0)
-            }.padding(23).frame(maxWidth: .infinity)
-                .background(LinearGradient(colors: [Color(red: 0.08, green: 0.44, blue: 0.38), .nestAccent], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 16))
-            NestCard(title: "收纳方式") {
-                HStack(spacing: 12) {
-                    ForEach(DisplayMode.allCases) { mode in
-                        Button { model.preferences.value.mode = mode } label: {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Image(systemName: mode == .fold ? "arrow.left.and.right" : "rectangle.grid.1x2")
-                                        .font(.system(size: 20)).foregroundStyle(Color.nestAccent)
-                                    Spacer()
-                                    Image(systemName: model.preferences.value.mode == mode ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(model.preferences.value.mode == mode ? Color.nestAccent : .secondary)
-                                }
-                                Text(mode.title).font(.system(size: 13, weight: .semibold))
-                                Text(mode == .fold ? "在原菜单栏中展开和收起" : "在刘海下方集中展示图标")
-                                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                            }.padding(15).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(model.preferences.value.mode == mode ? Color.nestAccent.opacity(0.07) : Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(model.preferences.value.mode == mode ? Color.nestAccent.opacity(0.7) : Color.primary.opacity(0.08)))
-                        }.buttonStyle(.plain)
-                    }
+                Picker("菜单栏空白处展开", selection: Binding(get: { model.preferences.value.blankTrigger ?? .off }, set: { model.preferences.value.blankTrigger = $0 })) {
+                    ForEach(BlankTrigger.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-            }
+                Toggle("悬停在小栏入口时展开", isOn: model.binding(\.hoverToShow))
+            }.font(.system(size: 12))
             NestCard(title: "展开与归位") {
                 if model.preferences.value.mode == .fold {
                     HStack {
@@ -218,16 +202,14 @@ private struct GeneralSettings: View {
                     Text("点击浮窗图标后，将真实图标临时移回菜单栏，打开原应用菜单。菜单使用期间会延后归位。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Divider()
-                Toggle("悬停在小栏入口时展开", isOn: model.binding(\.hoverToShow))
+
             }.font(.system(size: 12))
             NestCard(title: "全局快捷键", subtitle: "随时呼出收纳图标。点击右侧按钮可重新录制，Esc 取消。") {
                 HStack {
                     Text("展开 / 收起").font(.system(size: 12))
                     Spacer()
                     ShortcutRecorder(key: model.preferences.value.shortcutKey, modifiers: model.preferences.value.shortcutModifiers) { key, modifiers in
-                        model.preferences.value.shortcutKey = key
-                        model.preferences.value.shortcutModifiers = modifiers
+                        model.setShortcut(ItemShortcut(key: key, modifiers: modifiers))
                     }.frame(width: 160, height: 28)
                 }
             }
@@ -252,18 +234,17 @@ private struct LayoutSettings: View {
     private var selectable: Set<String> { Set(matching.filter(\.isMovable).map(\.id)) }
     var body: some View {
         VStack(spacing: 16) {
-            NestCard(title: "安排你的菜单栏", subtitle: "拖动图标左侧的手柄可排序，拖到窗口底部的分组可收纳。也可用每行右侧的分组菜单。") {
+            if model.needsInitialLayoutReview { InitialLayoutReview(model: model) }
+            VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Toggle("临时展开全部分界线", isOn: Binding(get: { model.isEditingLayout }, set: { model.setEditing($0) }))
-                        .disabled(!model.isEnabled)
+                    Toggle("自动收纳新出现的第三方图标", isOn: Binding(get: { model.preferences.value.collectsNewItems }, set: { model.preferences.value.autoCollectNewItems = $0 }))
                     Spacer()
+                    Toggle("临时显示分界线", isOn: Binding(get: { model.isEditingLayout }, set: { model.setEditing($0) }))
+                        .disabled(!model.isEnabled || model.busy)
                     Button { model.rescanLayout() } label: { Image(systemName: "arrow.clockwise") }.help("刷新图标")
                 }.font(.system(size: 12))
-                HStack(spacing: 5) {
-                    Text("锁形分界线").foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.system(size: 8))
-                    Text("始终隐藏  |  收纳图标  /  始终显示")
-                }.font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("不勾选时始终显示。勾选收纳后可在浮窗里打开，始终隐藏的图标只保留在此列表。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if model.unidentifiedCount > 0 {
                     Text("还有 \(model.unidentifiedCount) 个菜单栏窗口暂时无法识别来源。")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -275,15 +256,15 @@ private struct LayoutSettings: View {
                     Button("授权屏幕录制以识别菜单栏窗口和分界线") { model.permissions.requestScreenRecording() }
                 }
                 if model.isEnabled && model.permissions.accessibility && model.permissions.screenRecording && !model.layoutTargetsReady {
-                    Text("正在定位菜单栏分界线。若持续无法拖动，请暂停收纳后重新启用。")
+                    HStack {
+                        Text("正在定位菜单栏分界线。请确认系统允许显示 BarNest。")
+                        Button("打开菜单栏设置") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
                 }
-            }
-            InitialLayoutReview(model: model)
-            NestCard(title: "新图标") {
-                Toggle("新出现的第三方图标自动收纳", isOn: Binding(get: { model.preferences.value.collectsNewItems }, set: { model.preferences.value.autoCollectNewItems = $0 }))
-                    .font(.system(size: 12))
-                Text("完成首次整理后生效。保留你手动设置过的分组；新图标稳定出现后再收纳，菜单使用期间暂缓调整。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             TextField("搜索应用或图标名称", text: $search).textFieldStyle(.roundedBorder)
             HStack {
@@ -299,31 +280,26 @@ private struct LayoutSettings: View {
                 }.disabled(!model.canEditLayout || selected.isEmpty)
                 Button("清空选择") { selected.removeAll() }.disabled(selected.isEmpty || model.busy)
             }.font(.system(size: 11))
-            ForEach(ItemGroup.allCases) { group in
-                let groupItems = model.items(in: group).filter { search.isEmpty || model.name(of: $0).localizedCaseInsensitiveContains(search) }
-                NestCard(title: "") {
-                    HStack {
-                        Label(group.title, systemImage: group.symbol).font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        Text("\(groupItems.count)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 8).padding(.vertical, 3).background(Color.primary.opacity(0.05), in: Capsule())
+            let rows = model.preferences.ordered(matching, id: \.id)
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("图标与名称").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("快捷键").frame(width: 144)
+                    Text("收纳").frame(width: 50)
+                    Text("始终隐藏").frame(width: 68)
+                }.padding(.vertical, 9).padding(.horizontal, 10).font(.system(size: 11, weight: .medium))
+                    .background(Color.primary.opacity(0.045))
+                Divider()
+                if rows.isEmpty { Text(search.isEmpty ? "暂未识别到图标" : "没有匹配的图标").foregroundStyle(.secondary).padding() }
+                LazyVStack(spacing: 0) {
+                    ForEach(rows) { item in
+                        LayoutRow(model: model, item: item, selected: $selected)
+                        Divider().padding(.leading, 40)
                     }
-                    if groupItems.isEmpty {
-                        Text(group == .alwaysHidden ? "不需要出现在浮窗里的图标，放在这里。" : "把图标拖到这里，或在图标右侧选择分组。")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(groupItems.enumerated()), id: \.element.id) { index, item in
-                                LayoutRow(model: model, item: item, neighbors: groupItems, index: index, selected: $selected)
-                                if index != groupItems.count - 1 { Divider().padding(.leading, 36) }
-                            }
-                        }
-                    }
-                }
-                .dropDestination(for: String.self) { identifiers, _ in
-                    return model.drop(identifiers, into: group)
-                }
-            }
+                }.padding(.horizontal, 10)
+            }.background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09)))
             HStack {
                 Button("重新应用已保存的布局") { Task { await model.applySavedLayout(reorder: true) } }
                     .disabled(!model.isEnabled || !model.permissions.accessibility || model.busy)
@@ -354,11 +330,15 @@ private struct GroupDropTarget: View {
 private struct LayoutRow: View {
     @ObservedObject var model: AppModel
     let item: MenuBarItem
-    let neighbors: [MenuBarItem]
-    let index: Int
     @Binding var selected: Set<String>
+    private func groupToggle(_ group: ItemGroup, width: CGFloat) -> some View {
+        Toggle(group.title, isOn: Binding(get: { model.group(of: item) == group }, set: { checked in
+            Task { await model.changeGroup(item, to: checked ? group : .visible) }
+        })).toggleStyle(.checkbox).labelsHidden().frame(width: width)
+            .disabled(!item.isMovable || !model.canEditLayout).help(group.title)
+    }
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Toggle("选择 \(model.name(of: item))", isOn: Binding(get: { selected.contains(item.id) }, set: { checked in
                 if checked { selected.insert(item.id) } else { selected.remove(item.id) }
             })).labelsHidden().toggleStyle(.checkbox).disabled(!item.isMovable || model.busy)
@@ -375,25 +355,42 @@ private struct LayoutRow: View {
                 Text(item.movementRestriction ?? (model.temporaryIDs.contains(item.id) ? "正在临时显示" : item.title.isEmpty ? item.ownerBundleID : item.title))
                     .font(.system(size: 9)).foregroundStyle(.tertiary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if !item.isMovable {
-                Image(systemName: "lock").foregroundStyle(.secondary).help(item.movementRestriction ?? "这个系统图标不支持移动")
+            if item.isMovable {
+                ItemShortcutEditor(model: model, item: item).frame(width: 144)
             } else {
-                HStack(spacing: 3) {
-                    Button { Task { await model.reorder(source: item.id, before: neighbors[index - 1].id) } } label: { Image(systemName: "chevron.up") }
-                        .disabled(index == 0 || !model.canEditLayout)
-                    Button { Task { await model.reorder(source: neighbors[index + 1].id, before: item.id) } } label: { Image(systemName: "chevron.down") }
-                        .disabled(index + 1 >= neighbors.count || !model.canEditLayout || (index + 1 < neighbors.count && !neighbors[index + 1].isMovable))
-                }.buttonStyle(.borderless).font(.system(size: 9))
-                Picker("分组", selection: Binding(get: { model.group(of: item) }, set: { group in Task { await model.changeGroup(item, to: group) } })) {
-                    ForEach(ItemGroup.allCases) { Text($0.title).tag($0) }
-                }.labelsHidden().frame(width: 100).disabled(!model.canEditLayout)
+                Label("系统固定", systemImage: "lock").foregroundStyle(.secondary).font(.caption).frame(width: 144)
             }
-        }.padding(.vertical, 9)
+            groupToggle(.hidden, width: 50)
+            groupToggle(.alwaysHidden, width: 68)
+        }.padding(.vertical, 5)
         .contentShape(Rectangle())
         .dropDestination(for: String.self) { identifiers, _ in
             guard model.canEditLayout, let id = identifiers.first, id != item.id else { return false }
             Task { await model.reorder(source: id, before: item.id) }
             return true
+        }
+    }
+}
+
+private struct ItemShortcutEditor: View {
+    @ObservedObject var model: AppModel
+    let item: MenuBarItem
+    private var binding: ItemShortcut? { model.preferences.value.itemShortcuts?[item.id] }
+    var body: some View {
+        HStack(spacing: 3) {
+            ShortcutRecorder(key: binding?.key ?? 0, modifiers: binding?.modifiers ?? 0) { key, flags in
+                model.setShortcut(ItemShortcut(key: key, modifiers: flags, revealOnly: binding?.revealOnly ?? false), for: item.id)
+            }.frame(width: 106, height: 25)
+            if var shortcut = binding {
+                Menu {
+                    Button(shortcut.revealOnly ? "显示并打开原菜单" : "仅显示图标") {
+                        shortcut.revealOnly.toggle()
+                        model.setShortcut(shortcut, for: item.id)
+                    }
+                    Button("清除快捷键") { model.setShortcut(nil, for: item.id) }
+                } label: { Image(systemName: shortcut.revealOnly ? "eye" : "cursorarrow.click") }
+                .menuStyle(.borderlessButton).frame(width: 30)
+            } else { Color.clear.frame(width: 30, height: 1) }
         }
     }
 }
@@ -435,6 +432,15 @@ private struct AppearanceSettings: View {
                 }
             }
             NestCard(title: "聚合浮窗") {
+                Picker("显示方式", selection: Binding(get: { model.preferences.value.usesStrip }, set: { model.preferences.value.compactPanel = $0 })) {
+                    Text("横向工具条").tag(true)
+                    Text("网格与搜索").tag(false)
+                }.pickerStyle(.segmented)
+                Toggle("固定浮窗，保持显示", isOn: Binding(get: { model.preferences.value.pinned }, set: { model.setPinned($0) }))
+                Group {
+                    Toggle("鼠标移开后收起", isOn: Binding(get: { model.preferences.value.closeOnExit == true }, set: { model.preferences.value.closeOnExit = $0 }))
+                    Toggle("点击浮窗外部时收起", isOn: model.binding(\.closeOnOutsideClick))
+                }.disabled(model.preferences.value.pinned)
                 HStack {
                     Text("主题")
                     Spacer()
@@ -444,18 +450,20 @@ private struct AppearanceSettings: View {
                         Text("深色").tag("dark")
                     }.labelsHidden().frame(width: 140)
                 }
-                HStack {
-                    Text("每行图标")
-                    Spacer()
-                    Stepper("\(model.preferences.value.panelColumns) 个", value: model.binding(\.panelColumns), in: 3...12).frame(width: 120)
+                if !model.preferences.value.usesStrip {
+                    Toggle("显示图标名称", isOn: model.binding(\.panelShowsNames))
+                    HStack {
+                        Text("每行图标")
+                        Spacer()
+                        Stepper("\(model.preferences.value.panelColumns) 个", value: model.binding(\.panelColumns), in: 3...12).frame(width: 120)
+                    }
                 }
                 HStack {
                     Text("图标大小")
                     Slider(value: model.binding(\.panelIconSize), in: 18...36, step: 2).frame(width: 160)
                     Text("\(Int(model.preferences.value.panelIconSize))").monospacedDigit().foregroundStyle(.secondary)
                 }
-                Toggle("显示图标名称", isOn: model.binding(\.panelShowsNames))
-                Toggle("点击浮窗外部时收起", isOn: model.binding(\.closeOnOutsideClick))
+
             }.font(.system(size: 12))
             NestCard(title: "系统菜单栏间距", subtitle: "修改本机系统偏好。注销后重新登录或重启 Mac 后生效；首次修改前会保留原设置。") {
                 Picker("图标间距", selection: Binding(get: { model.spacing.selected }, set: { model.spacing.selected = $0 })) {
