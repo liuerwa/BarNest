@@ -23,7 +23,8 @@ struct LayoutChecks {
         }
         model.recordTemporaryReveal(chat.id, returningTo: 1)
         model.scheduleReturn(chat.id)
-        try check(model.temporaryIDs.contains(chat.id) && model.panelItems.contains { $0.id == chat.id }, "temporary reveal preserves the hidden item's panel membership")
+        try check(model.temporaryIDs.contains(chat.id) && model.panelItems.map(\.id) == [work.id] && model.group(of: chat) == .hidden,
+                  "temporary reveal leaves the panel immediately without changing the saved group")
         model.commitGroupChanges([chat.id: .visible])
         try check(prefs.value.groups[chat.id] == .visible && model.group(of: chat) == .visible, "manual visible choice replaces the saved hidden group")
         try check(!model.temporaryIDs.contains(chat.id), "manual grouping retires the temporary reveal immediately")
@@ -39,6 +40,21 @@ struct LayoutChecks {
         model.recordTemporaryReveal(chat.id, returningTo: 1)
         model.commitGroupChanges([chat.id: .hidden])
         try check(!model.temporaryIDs.contains(chat.id) && model.panelItems.contains { $0.id == chat.id }, "manual hidden choice is permanent collection rather than a temporary reveal")
+        let outside = MenuBarItem(id: chat.id, windowID: 42, ownerPID: 0, ownerBundleID: chat.ownerBundleID, title: "", name: "聊天应用",
+                                  frame: CGRect(x: 1184, y: 0, width: 38, height: 30), isOnScreen: false, isMovable: true, fallbackIcon: nil)
+        let inside = MenuBarItem(id: work.id, windowID: 43, ownerPID: 0, ownerBundleID: chat.ownerBundleID, title: "", name: "同应用另一项",
+                                 frame: CGRect(x: -4209, y: 0, width: 34, height: 30), isOnScreen: true, isMovable: true, fallbackIcon: nil)
+        let drift = AppModel(preferences: prefs, initialItems: [outside, inside])
+        let hidden = CGRect(x: -4137, y: 0, width: 5016, height: 30)
+        let always = CGRect(x: -9607, y: 0, width: 5016, height: 30)
+        drift.reconcileVisibility(hidden: hidden.offsetBy(dx: 0, dy: -1142), always: always.offsetBy(dx: 0, dy: -1142), displays: [], recoveryTarget: 12)
+        try check(drift.temporaryIDs.isEmpty && drift.panelItems.count == 2, "another display's boundaries cannot trigger recovery")
+        drift.reconcileVisibility(hidden: nil, always: nil, displays: [CGRect(x: 0, y: 0, width: 1512, height: 982)], recoveryTarget: nil)
+        try check(drift.panelItems.map(\.id) == [work.id] && drift.temporaryIDs.isEmpty, "a visible icon stays out of the panel while dividers are unavailable")
+        drift.reconcileVisibility(hidden: hidden, always: always, displays: [], recoveryTarget: 12)
+        try check(drift.temporaryIDs == [chat.id] && drift.panelItems.map(\.id) == [work.id], "recover an untracked outside icon without hiding another item from the same app")
+        drift.reconcileVisibility(hidden: hidden.offsetBy(dx: 400, dy: 0), always: always, displays: [], recoveryTarget: 12)
+        try check(drift.temporaryIDs.isEmpty && drift.panelItems.count == 2, "confirmed physical return restores panel membership and cancels recovery")
         model.commitGroupChanges([chat.id: .visible, work.id: .visible])
         try check(model.panelItems.isEmpty && prefs.value.groups[chat.id] == .visible && prefs.value.groups[work.id] == .visible, "batch manual visibility consistently updates the panel for every selected app")
         try check(model.recommendedGroups()[chat.id] == .visible && model.recommendedGroups()[work.id] == .visible, "recommendations preserve the newly saved manual choices")

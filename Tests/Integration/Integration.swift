@@ -125,6 +125,26 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         await model.changeGroup(fixture, to: .visible)
         _ = await model.applyDefaults(to: [fixture])
         try check(model.preferences.value.groups[fixture.id] == .visible && model.physicalGroup(of: fixture) == .visible, "explicit visible choice survives reapplying defaults")
+        // Reproduce a relaunched app: the native icon is back on the bar, but
+        // its saved group still says hidden and there is no outstanding timer.
+        if !CommandLine.arguments.contains("--menu-only") {
+            model.preferences.value.temporaryRevealDelay = 15
+            model.preferences.value.groups[fixture.id] = .hidden
+            model.refresh()
+            try check(model.temporaryIDs.contains(fixture.id) && !model.panelItems.contains { $0.id == fixture.id }, "untracked visible item is excluded and scheduled for recovery")
+            try await Task.sleep(for: .seconds(13))
+            try check(model.physicalGroup(of: fixture) == .visible && !model.panelItems.contains { $0.id == fixture.id }, "periodic scans respect the configured delay without duplicating the item")
+            for _ in 0..<100 {
+                if !model.busy && !model.temporaryIDs.contains(fixture.id) { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try check(model.physicalGroup(of: fixture) == .hidden && model.panelItems.contains { $0.id == fixture.id } && !model.temporaryIDs.contains(fixture.id), "15-second return without a menu restores exactly the panel entry")
+            model.preferences.value.temporaryRevealDelay = 3
+            try await Task.sleep(for: .milliseconds(400))
+            await model.changeGroup(fixture, to: .visible)
+            try check(model.message == nil && model.physicalGroup(of: fixture) == .visible, "manual visibility works after automatic recovery")
+            try await Task.sleep(for: .milliseconds(400))
+        }
         try check(model.drop([fixture.id], into: .hidden), "layout drop accepts the identified fixture")
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(100))
@@ -162,10 +182,17 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         try check(!panelLost && model.isPanelVisible, "opening an icon keeps the panel and settings visible")
         try check(!pointerLost, "pointer stays visible on a display throughout activation")
         try check(model.temporaryIDs.contains(fixture.id) && model.physicalGroup(of: fixture) == .visible, "panel activation temporarily reveals item")
+        try check(!model.panelItems.contains { $0.id == fixture.id }, "temporarily revealed icon is absent from the panel")
         try check(FileManager.default.fileExists(atPath: marker.path), "fixture's original native menu opened")
-        try await Task.sleep(for: .seconds(3.4))
         let closeMarker = marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-menu-closed")
-        try check(model.temporaryIDs.contains(fixture.id) && !FileManager.default.fileExists(atPath: closeMarker.path), "rehide waits while native menu remains open")
+        let openedAt = Date()
+        while Date().timeIntervalSince(openedAt) < 3.4 {
+            if FileManager.default.fileExists(atPath: closeMarker.path) {
+                throw IntegrationFailure(label: "native menu closed after \(Date().timeIntervalSince(openedAt))s, busy=\(model.busy), temporary=\(model.temporaryIDs.contains(fixture.id)), last mouse down \(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown))s ago")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try check(model.temporaryIDs.contains(fixture.id), "rehide waits while native menu remains open")
         DistributedNotificationCenter.default().postNotificationName(Notification.Name("local.barnest.fixture.closeMenu"), object: nil, userInfo: nil, deliverImmediately: true)
         try Data().write(to: marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-cancel-menu"))
         for _ in 0..<50 {
@@ -174,6 +201,8 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         }
         model.refresh()
         try check(!model.temporaryIDs.contains(fixture.id) && model.physicalGroup(of: fixture) == .hidden, "item returns to its original section after menu closes")
+        try check(model.panelItems.contains { $0.id == fixture.id }, "returned icon is back in the panel")
+        try await Task.sleep(for: .milliseconds(400))
         try check(!pointerLost && !panelLost && model.isPanelVisible, "pointer and panel survive the open menu and return")
         try check(model.dividerResizeCount == initialResizes, "activation and return do not resize dividers")
         try? FileManager.default.removeItem(at: marker)
@@ -184,12 +213,18 @@ final class IntegrationDelegate: NSObject, NSApplicationDelegate {
         guard let window = rightButton.window, let click = NSEvent.mouseEvent(with: .rightMouseUp, location: rightButton.convert(center, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0) else {
             throw IntegrationFailure(label: "missing right click target")
         }
+        try check(rightButton.isEnabled && !rightButton.bounds.isEmpty, "restored strip button is interactive")
         rightButton.rightMouseUp(with: click)
+        var sawRightAction = false
+        var sawRightReveal = false
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(75))
+            sawRightAction = sawRightAction || model.busy
+            sawRightReveal = sawRightReveal || model.temporaryIDs.contains(fixture.id)
             if !model.busy && FileManager.default.fileExists(atPath: marker.path) { break }
         }
-        try check(model.temporaryIDs.contains(fixture.id) || FileManager.default.fileExists(atPath: marker.path), "right click temporarily reveals the selected icon")
+        try check(sawRightAction, "right click starts an interaction")
+        try check(sawRightReveal || FileManager.default.fileExists(atPath: marker.path), "right click temporarily reveals the selected icon")
         try check(!panelLost && !pointerLost, "right button keeps the panel and pointer visible")
         try check(FileManager.default.fileExists(atPath: marker.path), "right button opens the original menu")
         try Data().write(to: marker.deletingLastPathComponent().appendingPathComponent("barnest-fixture-cancel-menu"))

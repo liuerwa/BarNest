@@ -225,7 +225,12 @@ final class ItemEventController {
             // Press its accessibility proxy so the originating app, rather
             // than its Control Center host window, opens the original menu.
             let action = right ? kAXShowMenuAction : kAXPressAction
-            let result = AXUIElementPerformAction(element, action as CFString)
+            var result = AXUIElementPerformAction(element, action as CFString)
+            // Standard NSStatusItem menus can expose only AXPress. Require an
+            // actual menu child; custom buttons may have a different left action.
+            if right, result == .actionUnsupported, hasMenuChild(element) {
+                result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            }
             // A tracking NSMenu can outlive the short AX reply deadline. The
             // press may already have opened it; replaying the click closes it.
             if result == .success || result == .cannotComplete { return }
@@ -248,6 +253,17 @@ final class ItemEventController {
         } catch {
             up.post(tap: .cgSessionEventTap)
             throw error
+        }
+    }
+
+    private func hasMenuChild(_ element: AXUIElement) -> Bool {
+        var children: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+              let elements = children as? [AXUIElement] else { return false }
+        return elements.contains { child in
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role) == .success &&
+                role as? String == kAXMenuRole
         }
     }
 }

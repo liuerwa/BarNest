@@ -19,6 +19,7 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var isEditingLayout = false
     @Published private(set) var busy = false
     @Published private(set) var temporaryIDs: Set<String> = []
+    @Published private var nativeVisibleIDs: Set<String> = []
     @Published var message: String?
     @Published var selection: SettingsPage = .general
     @Published var conflicts: [String] = []
@@ -46,7 +47,7 @@ final class AppModel: NSObject, ObservableObject {
     private var promptedForEntry = false
     @Published private(set) var panelError: String?
     var menuIsTracking: Bool { menuActivity.isMenuOpen || MenuActivityMonitor.focusedElementIsMenu() }
-    var protectsPanel: Bool { ignoresLayoutClicks || menuActivity.isMenuOpen || hasOpenSystemMenu() }
+    var protectsPanel: Bool { ignoresLayoutClicks || hasOpenSystemMenu() }
     func panelDidClose() { capture.cancelPending(); panelError = nil; panelMenuBarY = nil }
     func setPinned(_ pinned: Bool) { preferences.value.panelPinned = pinned }
     private var lastEntryIconToken = ""
@@ -248,16 +249,18 @@ final class AppModel: NSObject, ObservableObject {
         let restoreSaved = preferences.value.hasReviewedInitialLayout && !preferences.value.groups.isEmpty
         preferences.value.hasCompletedSetup = true
         updateDividers()
-        refresh()
-        if preferences.value.mode == .panel && preferences.value.pinned { showPanel() }
         if permissions.accessibility && restoreSaved && !busy {
             restoreTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
-                guard let self, self.isEnabled, !self.busy, self.temporaryIDs.isEmpty else { return }
+                guard let self else { return }
+                defer { self.restoreTask = nil }
+                guard self.isEnabled, !self.busy, self.temporaryIDs.isEmpty else { return }
                 self.refresh()
                 await self.applySavedLayout()
             }
         }
+        refresh()
+        if preferences.value.mode == .panel && preferences.value.pinned { showPanel() }
     }
 
     private func makeDivider(name: String, symbol: String) -> NSStatusItem {
@@ -273,6 +276,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func disable() {
         restoreTask?.cancel()
+        restoreTask = nil
         hoverTask?.cancel(); hoverTask = nil
         defaultLayoutTask?.cancel()
         defaultLayoutTask = nil
@@ -282,6 +286,7 @@ final class AppModel: NSObject, ObservableObject {
         returnTasks.removeAll()
         returnLocations.removeAll()
         temporaryIDs.removeAll()
+        nativeVisibleIDs.removeAll()
         if let hidden { NSStatusBar.system.removeStatusItem(hidden) }
         if let always { NSStatusBar.system.removeStatusItem(always) }
         hidden = nil
@@ -312,7 +317,7 @@ final class AppModel: NSObject, ObservableObject {
         resolveHostedWindows()
         let y = dividerFrame(entry)?.minY
         panelMenuBarY = y
-        if let y, let previous = items.first?.frame.minY, abs(y - previous) > 4 { refresh() }
+        refresh()
         panel?.show(anchor: entryAnchor)
         if preferences.value.capturesMenuBarImages {
             Task { [weak self] in
@@ -600,9 +605,18 @@ final class AppModel: NSObject, ObservableObject {
         let changed = !items.hasSamePresentation(as: scanned)
         if changed { items = scanned }
         preferences.migrateStateIDs(items)
+        let oldVisibleIDs = nativeVisibleIDs
+        if isEnabled {
+            let displays = NSScreen.screens.compactMap { screen in
+                (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { CGDisplayBounds($0.uint32Value) }
+            }
+            let canRecover = restoreTask == nil && canEditLayout && permissions.screenRecording && !isEditingLayout && !needsInitialLayoutReview
+            reconcileVisibility(hidden: dividerFrame(collectionDivider), always: dividerFrame(permanentDivider),
+                                displays: displays, recoveryTarget: canRecover ? boundary(for: .hidden) : nil)
+        }
         if isPanelVisible {
             if screenChanged { panelMenuBarY = dividerFrame(entry)?.minY; panel?.reanchor(entryAnchor) }
-            else if changed { panel?.relayout() }
+            else if changed || oldVisibleIDs != nativeVisibleIDs { panel?.relayout() }
         }
         scheduleNewItemCollection()
         menuActivity.prune()
@@ -630,7 +644,37 @@ final class AppModel: NSObject, ObservableObject {
     func items(in group: ItemGroup) -> [MenuBarItem] {
         preferences.ordered(items.filter { self.group(of: $0) == group }, id: \.id)
     }
-    var panelItems: [MenuBarItem] { items(in: .hidden) }
+    var panelItems: [MenuBarItem] {
+        items(in: .hidden).filter { !temporaryIDs.contains($0.id) && !nativeVisibleIDs.contains($0.id) }
+    }
+
+    // Compare windows from the same scan and display. Inactive display replicas
+    // can report isOnScreen == false even for icons in the visible section.
+    func reconcileVisibility(hidden: CGRect?, always: CGRect?, displays: [CGRect], recoveryTarget: CGWindowID?) {
+        let divider: CGRect?
+        if let hidden, let always, ItemClassifier.reversedDividers(hidden: hidden, always: always) == false {
+            divider = hidden
+        } else { divider = nil }
+        var visible = Set<String>()
+        for item in items {
+            let onBar = displays.contains { abs($0.minY - item.frame.minY) <= 4 && $0.contains(CGPoint(x: item.frame.midX, y: item.frame.midY)) }
+            if onBar { visible.insert(item.id) }
+            guard let divider, abs(divider.minY - item.frame.minY) <= 4 else { continue }
+            let actual = ItemClassifier.group(item: item.frame, hiddenBoundary: divider, alwaysBoundary: always)
+            if actual == .visible { visible.insert(item.id) }
+            guard let recoveryTarget, item.isMovable, let saved = preferences.value.groups[item.id] else { continue }
+            if temporaryIDs.contains(item.id) {
+                if actual == saved { clearTemporaryReveal(item.id) }
+                continue
+            }
+            guard actual == .visible, saved == .hidden else { continue }
+            // A restarted app or a lost move can leave a saved item outside
+            // without a timer. Adopt it once; scans must not reset its delay.
+            recordTemporaryReveal(item.id, returningTo: recoveryTarget)
+            if preferences.value.autoRehide { scheduleReturn(item.id) }
+        }
+        if visible != nativeVisibleIDs { nativeVisibleIDs = visible }
+    }
 
     func drop(_ ids: [String], into group: ItemGroup) -> Bool {
         guard canEditLayout else { return false }
@@ -770,7 +814,6 @@ final class AppModel: NSObject, ObservableObject {
         return failures
     }
     /// Save permanent choices and retire temporary return state together.
-    /// The panel is derived from these saved groups, never the reveal position.
     func commitGroupChanges(_ changes: [String: ItemGroup], finishReview: Bool = false) {
         guard !changes.isEmpty else { return }
         var next = preferences.value
@@ -857,10 +900,13 @@ final class AppModel: NSObject, ObservableObject {
         _ = await applyAssignments(preferences.value.groups, forceReorder: reorder)
     }
 
-    private func finishInteraction() {
+    private func finishInteraction(rescan: Bool = false) {
         layoutInputSettlesAt = Date().addingTimeInterval(0.35)
         busy = false
-        if pendingScreenChange { refresh() }
+        if rescan || pendingScreenChange {
+            refresh()
+            if isPanelVisible { panel?.relayout() }
+        }
     }
 
     enum ItemAction { case openApplication, menu, rightMenu, revealOnly }
@@ -895,6 +941,10 @@ final class AppModel: NSObject, ObservableObject {
                 }
                 if preferences.value.groups[item.id] == nil { preferences.value.groups[item.id] = saved }
                 recordTemporaryReveal(item.id, returningTo: neighbor?.windowID ?? fallback)
+                if isPanelVisible { panel?.relayout() }
+                // The hosted button can still be animating after its window
+                // reaches the destination. Let its hit target catch up.
+                if action == .menu || action == .rightMenu { try await Task.sleep(for: .milliseconds(300)) }
             }
             guard isEnabled, !Task.isCancelled else { return }
             switch action {
@@ -914,57 +964,78 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    func scheduleReturn(_ id: String, retry: Int = 0) {
+    func scheduleReturn(_ id: String, retry: Int = 0, waitingForMenu: Bool = false) {
         returnTasks[id]?.cancel()
-        let delay = retry == 0 ? max(1, preferences.value.temporaryRevealDelay) : 1
+        let delay: Double
+        if waitingForMenu { delay = 1 }
+        else if retry == 0 { delay = max(1, preferences.value.temporaryRevealDelay) }
+        else { delay = min(30, pow(2, Double(retry - 1))) }
         returnTasks[id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) }
             catch { return }
-            guard let self, !Task.isCancelled else { return }
-            if self.protectsPanel { self.scheduleReturn(id, retry: 1); return }
-            await self.returnItem(id)
+            guard let self, !Task.isCancelled, self.temporaryIDs.contains(id) else { return }
+            await self.returnItem(id, retry: retry)
         }
     }
     func returnAll() async {
         for id in Array(temporaryIDs) { await returnItem(id) }
     }
-    private func returnItem(_ id: String) async {
-        guard !busy, temporaryIDs.contains(id) else { return }
-        if hasOpenSystemMenu() { scheduleReturn(id, retry: 1); return }
+    private func returnItem(_ id: String, retry: Int = 0) async {
+        guard temporaryIDs.contains(id), isEnabled else { return }
+        if protectsPanel || isEditingLayout || pendingScreenChange {
+            scheduleReturn(id, retry: retry, waitingForMenu: true)
+            return
+        }
         guard let item = items.first(where: { $0.id == id }), group(of: item) != .visible else {
             clearTemporaryReveal(id)
             return
         }
+        func retryLater() {
+            guard isEnabled, temporaryIDs.contains(id), preferences.value.autoRehide else { return }
+            returnLocations.removeValue(forKey: id)
+            scheduleReturn(id, retry: min(6, retry + 1))
+        }
         let saved = group(of: item)
-        if physicalGroup(of: item) == saved { clearTemporaryReveal(id); return }
+        guard layoutTargetsReady, permissions.accessibility, permissions.screenRecording,
+              let frame = MenuBarScanner.frame(of: item.windowID), let divider = dividerFrame(collectionDivider),
+              abs(frame.minY - divider.minY) <= 4 else { retryLater(); return }
+        if physicalGroup(of: item) == saved { clearTemporaryReveal(id); refresh(); return }
         // A former neighbour may now be visible, temporarily revealed, or on another display.
         let neighbor = returnLocations[id].flatMap { location in
             items.first { $0.windowID == location && !temporaryIDs.contains($0.id) && physicalGroup(of: $0) == saved }
         }
         guard let target = neighbor?.windowID ?? boundary(for: saved) else {
-            if preferences.value.autoRehide { scheduleReturn(id, retry: 1) }
+            retryLater()
             return
         }
         busy = true
-        defer { finishInteraction() }
+        defer { finishInteraction(rescan: true) }
         do {
             try await events.move(item, beside: target, toLeft: true) { frame in
                 ItemClassifier.group(item: frame, hiddenBoundary: self.dividerFrame(self.collectionDivider),
                                      alwaysBoundary: self.dividerFrame(self.permanentDivider)) == saved
             }
+            try await Task.sleep(for: .milliseconds(150))
+            guard layoutTargetsReady, MenuBarScanner.frame(of: item.windowID) != nil,
+                  physicalGroup(of: item) == saved else { retryLater(); return }
             clearTemporaryReveal(id)
-        } catch { message = "临时图标归位失败：\(error.localizedDescription)" }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if retry >= 3 || !preferences.value.autoRehide { message = "临时图标归位失败：\(error.localizedDescription)" }
+            retryLater()
+        }
     }
 
     private func hasOpenSystemMenu() -> Bool {
-        if menuActivity.isMenuOpen || MenuActivityMonitor.focusedElementIsMenu() { return true }
+        if MenuActivityMonitor.focusedElementIsMenu() { return true }
         if CGEventSource.buttonState(.combinedSessionState, button: .left) ||
             CGEventSource.buttonState(.combinedSessionState, button: .right) { return true }
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains {
+        let popup = windows.contains {
             ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.popUpMenuWindow)) &&
             ($0[kCGWindowOwnerPID as String] as? Int32) != ProcessInfo.processInfo.processIdentifier
         }
+        return menuActivity.hasActiveMenu(popupVisible: popup)
     }
 
     func showSettings(refreshAfterOpening: Bool = true) {

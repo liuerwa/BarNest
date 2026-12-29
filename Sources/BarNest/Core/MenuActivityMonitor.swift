@@ -5,7 +5,19 @@ import ApplicationServices
 final class MenuActivityMonitor {
     private var observers: [pid_t: (AXObserver, AXUIElement)] = [:]
     private var openMenus: [pid_t: [AXUIElement]] = [:]
+    private var unconfirmedSince: TimeInterval?
     var isMenuOpen: Bool { openMenus.values.contains { !$0.isEmpty } }
+
+    // Some apps never send AXMenuClosed. Only retire stale notifications
+    // after consecutive checks without a focused menu or popup window.
+    func hasActiveMenu(popupVisible: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        if popupVisible || !isMenuOpen { unconfirmedSince = nil; return popupVisible }
+        guard let since = unconfirmedSince else { unconfirmedSince = now; return true }
+        guard now - since >= 1 else { return true }
+        openMenus.removeAll()
+        unconfirmedSince = nil
+        return false
+    }
 
     func watch(_ pid: pid_t) {
         guard AXIsProcessTrusted(), observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier else { return }
@@ -17,6 +29,7 @@ final class MenuActivityMonitor {
                 var pid: pid_t = 0
                 guard AXUIElementGetPid(element, &pid) == .success else { return }
                 if notification as String == kAXMenuOpenedNotification {
+                    monitor.unconfirmedSince = nil
                     if monitor.openMenus[pid]?.contains(where: { CFEqual($0, element) }) != true {
                         monitor.openMenus[pid, default: []].append(element)
                     }
